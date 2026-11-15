@@ -1,9 +1,9 @@
-# LeanAI — Projekt-Index
+# AI Studio — Projekt-Index
 
 ## Datei-Referenzen
 
 ### Test (`test/`)
-- `docker-compose.yml` — Test-Container-Definition (aistudio-test, Port :80)
+- `docker-compose.yml` — Test-Container-Definition (aistudio-test, Port :8081)
 - `docker-compose.build.yml` — Build-Konfiguration
 - `docker-compose.example.yml` — Example für neue Installationen
 - `llm_config.yaml` — LLM-Routing (ollama-cloud Default)
@@ -18,23 +18,20 @@
 - `setup-from-image.bat/.ps1` — Setup from DockerHub Image
 
 ### Konzept (`konzept/`)
-- `v006/` — v006-Konzept-Sammlung (11 Dokumente, siehe readme.md)
-- `Konzept.md` — Aktuelles Arbeits-Konzept
-- `konzept_ki_entwicklung_v003.md` — Historisches Konzept v003
-
-### Archiv (`archiv/`)
-- `old-reports-test/` — Alte Test-Reports, Verifications, Phase-Docs
+- `v006/` — v006-Konzept-Sammlung (11 Dokumente, archiviert)
+- `v007/` — v007 Gesamtkonzept + Website-Audit (aktuell)
+- `Archive/` — Historische Konzepte (v003 etc.)
 
 ### Prod (`prod/`)
-- Noch leer — wird beim Test → Prod Sync befüllt
+- Produktions-Deployment (Mistral EU, aistudio-prod Container, Port :8080)
 
 ### Dev (`dev/`)
-- Noch leer — für zukünftige lokale Entwicklung
+- Für zukünftige lokale Entwicklung
 
 ## Externe Abhängigkeiten
 
 - **PostgreSQL:** Shared `postgres_db` Container, DB `postgresdb_prod`
-- **Redis:** `ki-redis` Container
+- **Redis:** `redis-prod`, `redis-cache-test`, `redis-queue-test` Container
 - **LeanIX API:** eu-4.leanix.net (QA: AHDSandbox, Prod: AHD) — API-Tokens in .env
 - **Sidecar:** `Sidecar/test/` für Test, `Sidecar/prod/` für Prod
 

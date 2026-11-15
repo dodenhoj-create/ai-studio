@@ -1,16 +1,16 @@
-# LeanAI — EAM-Plattform mit KI-generierter Anwendungserstellung
+# Julyve AI Studio — EAM-Plattform mit KI-generierter Anwendungserstellung
 
-**Projekt:** Julyve/LeanAI — Enterprise Architecture Management + KI-Software-Factory
+**Projekt:** Julyve AI Studio — Enterprise Architecture Management + AI-Architektur
 **Domain:** julyve.de (Architekturbüro für KI)
-**Status:** v006 — Entwicklung
+**Status:** v007 — Produktion
 
 ## Übersicht
 
-LeanAI (abgeleitet von LeanIX + AI-Entwicklung) ist eine Plattform die Enterprise Architecture Management (EAM) mit KI-gestützter Anwendungsentwicklung verbindet. Drei Ebenen in einem PostgreSQL-Graphen:
+Julyve AI Studio (abgeleitet von LeanIX + AI-Entwicklung) ist eine Plattform die Enterprise Architecture Management (EAM) mit KI-gestützter Anwendungsentwicklung verbindet. Drei Ebenen in einem PostgreSQL-Graphen:
 
 - **Ebene 0 — Infrastructure:** RunEnvironment + DeploymentInstance (wo läuft es, was läuft konkret)
 - **Ebene 1 — EAM Inventory:** 12 LeanIX-paritätische Typen (Application, Interface, DataObject, etc.)
-- **Ebene 2 — KI-Entwicklung:** 10 TOGAF-Typen (idee → konzept → code → test)
+- **Ebene 2 — AI-Architektur:** 10 TOGAF-Typen (idee → konzept → code → test)
 
 ## Ordnerstruktur
 
@@ -19,19 +19,19 @@ LeanAI (abgeleitet von LeanIX + AI-Entwicklung) ist eine Plattform die Enterpris
 | `prod/` | Produktions-Deployment (Mistral EU, aistudio-prod Container) |
 | `test/` | Test-Deployment (ollama-cloud, aistudio-test Container) |
 | `dev/` | Lokale Entwicklung (geplant) |
-| `konzept/` | Alle Konzept-Dokumente (v006-Sammlung + historisch) |
-| `archiv/` | Alte, nicht mehr relevante Dateien |
+| `konzept/` | Alle Konzept-Dokumente (v006 archiviert + v007 aktuell) |
+| `Archive/` | Alte, nicht mehr relevante Dateien |
 
 ## Konzept-Dokumente
 
-Die v006-Konzept-Sammlung liegt unter `konzept/v006/`:
+Die v006-Konzept-Sammlung liegt archiviert unter `konzept/v006/`, das v007-Gesamtkonzept unter `konzept/v007/`:
 
 | Dokument | Thema |
 |---|---|
 | `00_zielbild.md` | Vision, 3 Ebenen, User Journeys, Strategieprinzipien (Kanban First, Rust First) |
 | `01_eam_datenmodell.md` | 23 Typen, RLS, 4-Säulen-Ownership |
 | `02_ui_konzept.md` | LeanIX-Parität, UI, Search, Canvas |
-| `03_ki_entwicklung.md` | KI-Factory, ET-Validator, Closed Loop |
+| `03_ki_entwicklung.md` | AI-Factory, ET-Validator, Closed Loop |
 | `04_multi_tenant.md` | Schema-pro-Tenant, RBAC |
 | `05_bezahllmodell.md` | Tiers, Credits, Stripe |
 | `06_technologie_stack.md` | Gunicorn, PgBouncer, Engines |
@@ -59,8 +59,11 @@ Deprecated: `08_deployment_instance.md`, `09_multiuser_deployment.md` (in 10 int
 | Container | Umgebung | Port |
 |---|---|---|
 | `aistudio-prod` | Prod | :8080 |
-| `aistudio-test` | Test | :80 |
+| `aistudio-test` | Test | :8081 |
 | `postgres_db` | Shared DB | :5432 |
+| `redis-prod` | Prod Cache/Queue | :6379 |
+| `sidecar-prod` | Prod Hermes Agent | :9903 |
+| `sidecar-test` | Test Hermes Agent | :9904 |
 
 ## Sidecar
 
