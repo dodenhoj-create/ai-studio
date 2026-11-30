@@ -1,0 +1,460 @@
+================================================================================
+Julyve AI Studio License (JASL) — Version 1.0
+================================================================================
+Copyright (c) 2026 Architekturbuero fuer KI / Julyve
+Rechtsnachfolger / Legal successor: Architekturbuero fuer KI / Julyve,
+vertreten durch / represented by Julian Dodenhoff
+Kontakt / Contact:  info@julyve.de
+Web:                https://julyve.de
+Quellcode / Source: oeffentlich verfuegbar auf GitHub (siehe Abschnitt 11 /
+                    see Section 11)
+
+Diese Lizenz ist zweisprachig (Deutsch und Englisch).
+Im Zweifel gilt die deutsche Fassung.
+This license is bilingual (German and English).
+In case of doubt, the German version prevails.
+
+================================================================================
+TEIL 1 — LIZENZVERTRAG (DEUTSCH)
+================================================================================
+
+VORBEMERKUNG
+
+Julyve AI Studio ist eine Enterprise AI Software Factory: KI-gestützte
+Software-Entwicklung vom Konzept bis zum Deployment. Die Software ist
+quellenoffen, der Quellcode ist öffentlich auf GitHub verfügbar.
+
+Unser Lizenzmodell ist bewusst einfach und vertrauensbasiert: Privatpersonen,
+Bildung, Gemeinwohl und Open-Source nutzen die Software unentgeltlich;
+kommerzielle Anwender beteiligen sich fair mit 0,5 % ihres jährlichen
+IT-OpEx — nach unten und oben gedeckelt, ohne Lizenzserver und ohne
+technische Kontrollen. Bezahlen ist bei uns Beziehung: Wer lizenziert,
+wird Teil eines aktiven Umfelds mit Support, Updates, Beratung und
+Zertifizierung. Wir vertrauen auf Ehrlichkeit.
+
+1. GEGENSTAND UND BEGRIFFE
+
+1.1 „Software“ bezeichnet Julyve AI Studio einschließlich Quellcode,
+    Dokumentation, Konfiguration, Build- und Migrationsskripte sowie alle
+    veröffentlichten Bestandteile in der vom Lizenzgeber bereitgestellten Form.
+1.2 „Lizenzgeber“ ist Architekturbuero fuer KI / Julyve, vertreten durch
+    Julian Dodenhoff, einschließlich eventueller Rechtsnachfolger.
+1.3 „Lizenznehmer“ ist jede natürliche oder juristische Person, die die
+    Software nutzt, verändert oder weitergibt.
+1.4 „Kommerzielle Nutzung“ ist jede Nutzung außerhalb der freien Nutzung
+    nach Abschnitt 3 — insbesondere die Nutzung durch oder für Unternehmen,
+    Behörden und sonstige Organisationen mit wirtschaftlichem Zweck oder
+    regelmäßigem Betriebshaushalt.
+1.5 „IT OpEx“ ist wie in Abschnitt 5 definiert.
+
+2. LIZENZGEWÄHR
+
+2.1 Der Lizenzgeber räumt jedem Lizenznehmer ein weltweites, unbefristetes,
+    nicht ausschließliches Recht ein — vorbehaltlich der Pflichten nach
+    Abschnitt 4 bei kommerzieller Nutzung —, die Software zu:
+
+      a) nutzen und auszuführen, in jeder Anzahl von Instanzen und für
+         jeden zulässigen Zweck;
+      b) zu vervielfältigen und zu verbreiten (auch unverändert);
+      c) zu bearbeiten und abgeleitete Werke zu erstellen;
+      d) Dritten unentgeltlich oder gegen Erstattung eigener Aufwendungen
+         zur Verfügung zu stellen, sofern die Weitergabe unter dieser
+         Lizenz erfolgt (Abschnitt 8).
+
+2.2 Nicht eingeräumt werden: die Nutzung des Namens „Julyve“, der Logos und
+    sonstiger Marken für Eigenwerbung oder Produktkennzeichnung. Die
+    Quellenangabe („Basiert auf Julyve AI Studio“) ist zulässig und
+    erwünscht.
+
+3. FREIE NUTZUNG
+
+Die Software darf ohne Registrierung und ohne Zahlung (0 EUR) genutzt
+werden von:
+
+  a) Privatpersonen (persönliche, nicht beruflich/geschäftliche Nutzung);
+  b) Bildungseinrichtungen — Schulen, Hochschulen, Universitäten,
+     Ausbildungszentren, einschließlich Lehre und Forschung;
+  c) gemeinnützigen Organisationen (z. B. anerkannt gemeinnützig oder
+     vergleichbarer Status);
+  d) Open-Source-Projekten (öffentlich zugängliche Projekte unter
+     anerkannter Open-Source-Lizenz).
+
+Rückt ein Lizenznehmer in den Bereich der kommerziellen Nutzung (z. B.
+durch Überführung eines Projekts in den Geschäftsbetrieb), gilt ab diesem
+Zeitpunkt Abschnitt 4. Wir bitten um eine kurze Mitteilung — nicht aus
+Kontrolle, sondern für eine gute Beziehung.
+
+4. KOMMERCIELLE NUTZUNG UND LIZENZGEBÜHR
+
+4.1 Die kommerzielle Nutzung der Software erfordert eine Lizenzierung mit
+    jährlicher Lizenzgebühr in Höhe von 0,5 % des jährlichen IT OpEx
+    (Abschnitt 5) des lizenzierenden Lizenznehmers.
+4.2 Die Gebühr unterliegt einer Mindesthöhe von 500 EUR und einer
+    Höchstgrenze von 50.000 EUR pro Kalenderjahr — unabhängig von der
+    Größe der Organisation.
+4.3 Die erstmalige kommerzielle Nutzung begründet die Lizenzierungspflicht;
+    die erste Abrechnungsperiode beginnt mit der ersten kommerziellen
+    Nutzung. Die Gebühr ist jährlich im Voraus fällig.
+4.4 Die Bemessungsgrundlage wird vom Lizenznehmer selbst ermittelt und
+    angegeben. Der Lizenzgeber kann die Bemessungsgrundlage im Wege des
+    Audits prüfen (Abschnitt 7).
+4.5 Es ist keine gesonderte Zustimmung des Lizenzgebers erforderlich;
+    die Lizenzierung läuft auf Anfrage an info@julyve.de.
+
+5. DEFINITION IT OPEX
+
+5.1 IT OpEx (Bemessungsgrundlage) ist der operative IT-Haushalt des
+    Lizenznehmers pro Kalenderjahr. Dazu zählen insbesondere:
+
+      a) Personal-IT — Kosten für internes IT-Personal sowie für Personal,
+         das IT-Aufgaben wahrnimmt;
+      b) externe IT-Dienstleister (Beratung, Entwicklung, Betrieb, Support);
+      c) Softwarelizenzen (Kauf-, Abonnement- und Nutzungsentgelte);
+      d) Cloud-Kosten (Infrastruktur, Plattformen, gehostete Dienste);
+      e) Hardware-Wartung (laufende Wartungs- und Betriebsverträge).
+
+5.2 Nicht enthalten ist CapEx — Investitionsausgaben wie die Anschaffung
+    von Hardware oder Ausstattung (Einmalkäufe, Abschreibungen). Die
+    laufende Wartung solcher Anlagen zählt dagegen zur Grundlage
+    (siehe 5.1 e).
+
+6. VERTRAUENSPRINZIP — KEINE TECHNISCHE LIZENZPRÜFUNG
+
+6.1 Die Software enthält keine technische Lizenzprüfung: keine
+    Lizenzschlüssel, keine Funktionssperren, keinen Lizenzserver und keine
+    Telemetrie zur Lizenzüberwachung. Diese Lizenz ist vertrauensbasiert.
+6.2 Funktionsumfang, Leistung und Verfügbarkeit der Software hängen nicht
+    davon ab, ob und wie viel gezahlt wurde.
+6.3 Der Lizenzgeber vertraut auf die ehrliche Selbsteinschätzung und
+    Einhaltung durch die Lizenznehmer.
+
+7. AUDIT-RECHT
+
+7.1 Bei begründetem Verdacht auf unzulässige kommerzielle Nutzung ist der
+    Lizenzgeber berechtigt, die Nutzung der Software zu prüfen. Verdacht
+    kann sich insbesondere aus öffentlich sichtbaren Deployments,
+    Hinweisen Dritter oder auffälligen Verwendungsumfeldern ergeben.
+7.2 Die Prüfung erfolgt schriftlich: Anfrage mit Begründung an den
+    Lizenznehmer, Auskunft über Art und Umfeld der Nutzung sowie deren
+    Einstufung (kommerziell / nicht-kommerziell), auf Verlangen ein
+    Nachweis der Einstufung (z. B. Freistellungsbescheid, Nachweis des
+    Bildungsträgers oder des Open-Source-Projekts).
+7.3 Der Lizenznehmer antwortet innerhalb einer Frist von 30 Kalendertagen.
+7.4 Bei bestätigter, bislang nicht lizenzierter kommerzieller Nutzung wird
+    rückwirkend zum Beginn der Nutzung lizenziert (Nachzahlung der
+    Gebühr). Bei unverzüglicher, kooperativer Aufklärung fallen keine
+    Vertragsstrafen oder Säumniszuschläge an.
+7.5 Missbräuchliche, schikanöse oder massenhafte Audits sind unzulässig.
+
+8. BEARBEITUNG UND WEITERGABE (SHARE-ALIKE)
+
+8.1 Vervielfältigung, Verbreitung und öffentliche Zugänglichmachung der
+    Software — unverändert oder bearbeitet — ist gestattet.
+8.2 Bearbeitungen und abgeleitete Werke sind zulässig. Sie müssen
+    vollständig unter dieser Lizenz (JASL) stehen — mit denselben
+    Freiheiten und denselben Pflichten, insbesondere der kommerziellen
+    Beteiligung nach Abschnitt 4 in unveränderter Höhe.
+8.3 Bei jeder Weitergabe sind beizufügen oder beizubehalten: dieser
+    Lizenztext, Urhebervermerke, Hinweise auf vorgenommene Änderungen und
+    der Verweis auf den ursprünglichen Quellcode.
+8.4 Zusatzbedingungen, die die Rechte aus dieser Lizenz einschränken, sind
+    unzulässig. Unberührt bleibt das Recht, die Software innerhalb größerer
+    Systeme unter anderen Lizenzen zu nutzen (Aggregation), solange die
+    Software als solche unter JASL weitergegeben wird.
+
+9. BEZAHLEN IST BEZIEHUNG
+
+9.1 Wer kommerziell lizenziert, zahlt nicht in eine Kontrolle, sondern in
+    eine Partnerschaft. Kommerzielle Lizenznehmer erhalten:
+
+      a) Support — Prioritäts-Support und direkte Rückmeldung;
+      b) Updates — bevorzugter Zugang zu Releases und Sicherheitsupdates;
+      c) Beratung — Einführung, Betrieb, Architektur und Schulung;
+      d) Zertifizierung — Julyve-Zertifizierung von Teams und
+         Installationen.
+
+9.2 Freie Nutzer sind herzlich willkommen — Community-Support über GitHub
+    Issues und die öffentlichen Kanäle.
+9.3 Die Lizenzierung läuft über info@julyve.de — kurz, unkompliziert,
+    persönlich.
+
+10. GEWÄHRLEISTUNG UND HAFTUNG
+
+10.1 Die Software wird „wie besehen“ (AS IS) und ohne jegliche
+     Gewährleistung bereitgestellt — weder ausdrücklich noch stillschweigend,
+     insbesondere keine Gewähr für Marktgängigkeit, Eignung für einen
+     bestimmten Zweck, Fehlerfreiheit, ununterbrochene Verfügbarkeit oder
+     Nichtverletzung von Rechten Dritter.
+10.2 Das vollständige Nutzungsrisiko liegt beim Lizenznehmer.
+10.3 Der Lizenzgeber haftet nicht für Schäden jeglicher Art, die aus der
+     Nutzung oder der Nichtnutzbarkeit der Software entstehen, soweit
+     gesetzlich zulässig.
+10.4 Unberührt bleiben die Haftung für Vorsatz und grobe Fahrlässigkeit
+     sowie eine zwingende gesetzliche Haftung, insbesondere nach dem
+     Produkthaftungsgesetz.
+
+11. QUELLENOFFENHEIT
+
+11.1 Der vollständige Quellcode der Software ist öffentlich auf GitHub
+     verfügbar. Daraus folgen Studierbarkeit und Reproduzierbarkeit der
+     Software.
+11.2 Der Software werden keine Backdoors, versteckten Fremdzugriffe oder
+     unerwünschte Verbindungen hinzugefügt.
+
+12. ENDE DER LIZENZ
+
+12.1 Die Rechte aus dieser Lizenz enden automatisch, wenn der Lizenznehmer
+     gegen wesentliche Bestimmungen verstößt (insbesondere kommerzielle
+     Nutzung ohne Lizenzierung trotz Aufforderung) und den Verstoß nicht
+     innerhalb einer Frist von 30 Kalendertagen nach schriftlicher
+     Benachrichtigung behebt.
+12.2 Der Lizenznehmer kann die Lizenz jederzeit ohne Kündigungsfrist
+     beenden, indem er die Nutzung einstellt und seine Kopien löscht.
+12.3 Von einer Beendigung unberührt bleiben die Rechte Dritter, die die
+     Software von dem betroffenen Lizenznehmer rechtmäßig unter dieser
+     Lizenz erhalten haben.
+
+13. ANWENDBARES RECHT UND GERICHTSSTAND
+
+13.1 Es gilt das Recht der Bundesrepublik Deutschland. Das UN-Kaufrecht
+     (CISG) ist ausgeschlossen.
+13.2 Gerichtsstand ist — soweit gesetzlich zulässig — Berlin.
+
+14. SCHLUSSBESTIMMUNGEN
+
+14.1 Sollte eine Bestimmung dieser Lizenz unwirksam sein oder werden,
+     bleibt die Wirksamkeit der übrigen Bestimmungen unberührt; an die
+     Stelle der unwirksamen Bestimmung tritt die gesetzliche Regelung, die
+     ihrem wirtschaftlichen Zweck am nächsten kommt.
+14.2 Diese Lizenz ist das vollständige Abkommen über die urheberrechtliche
+     Nutzung der Software. Getrennte Vereinbarungen (z. B. Support-,
+     Beratungs- oder Zertifizierungsverträge) bleiben möglich und
+     unabhängig davon.
+14.3 Der Lizenzgeber kann künftige Versionen dieser Lizenz (JASL x.y)
+     veröffentlichen. Änderungen und Weitergabe erfolgen unter der
+     JASL-Version, unter der die Software empfangen wurde. Der Lizenzgeber
+     kann die Software darüber hinaus unter eigenen, davon abweichenden
+     Lizenzen doppellizenzieren.
+14.4 Die deutsche Fassung dieser Lizenz ist maßgeblich.
+
+================================================================================
+TEIL 2 — LICENSE AGREEMENT (ENGLISH)
+================================================================================
+The following English translation is provided for convenience.
+Authoritative version: the German text above (Part 1).
+================================================================================
+
+PREAMBLE
+
+Julyve AI Studio is an Enterprise AI Software Factory: AI-assisted software
+development from concept to deployment. The software is source-open; the
+code is publicly available on GitHub.
+
+Our licensing model is deliberately simple and trust-based: private
+individuals, education, the common good and open source use the software
+free of charge; commercial users contribute fairly with 0.5% of their
+annual IT OpEx — floored and capped, without a license server and without
+technical enforcement. Paying means a relationship: those who license
+become part of an active environment of support, updates, consulting and
+certification. We rely on honesty.
+
+1. SUBJECT AND DEFINITIONS
+
+1.1 "Software" means Julyve AI Studio including source code, documentation,
+    configuration, build and migration scripts, and all published
+    components as provided by the licensor.
+1.2 "Licensor" is Architekturbuero fuer KI / Julyve, represented by
+    Julian Dodenhoff, including any legal successors.
+1.3 "Licensee" is any natural or legal person who uses, modifies or
+    redistributes the Software.
+1.4 "Commercial use" is any use outside the free use set out in Section 3 —
+    in particular use by or for companies, public authorities and other
+    organizations with an economic purpose or a regular operating budget.
+1.5 "IT OpEx" is as defined in Section 5.
+
+2. LICENSE GRANT
+
+2.1 The licensor grants each licensee a worldwide, perpetual, non-exclusive
+    right — subject to the duties in Section 4 for commercial use — to:
+
+      a) use and run the Software, in any number of instances and for any
+         permitted purpose;
+      b) reproduce and distribute the Software (including unmodified);
+      c) modify it and create derivative works;
+      d) make it available to third parties free of charge or against
+         reimbursement of own expenses, provided the redistribution is
+         under this License (Section 8).
+
+2.2 Not granted: use of the name "Julyve", the logos or other trademarks
+    for self-promotion or product branding. Attribution of the source
+    ("Based on Julyve AI Studio") is permitted and appreciated.
+
+3. FREE USE
+
+The Software may be used without registration and without payment
+(EUR 0) by:
+
+  a) private individuals (personal, non-professional/non-commercial use);
+  b) educational institutions — schools, universities, academies,
+     including teaching and research;
+  c) non-profit organizations (e.g. recognized charitable status or
+     comparable status);
+  d) open source projects (publicly accessible projects under a
+     recognized open source license).
+
+When a licensee moves into the scope of commercial use (e.g. by carrying
+a project into business operations), Section 4 applies from that point
+on. We kindly ask for a short notice — not for control, but for a good
+relationship.
+
+4. COMMERCIAL USE AND LICENSE FEE
+
+4.1 Commercial use of the Software requires licensing with an annual
+    license fee of 0.5% of the annual IT OpEx (Section 5) of the
+    licensing licensee.
+4.2 The fee is subject to a minimum of EUR 500 and a maximum of
+    EUR 50,000 per calendar year — regardless of the organization's size.
+4.3 The first commercial use establishes the licensing obligation; the
+    first billing period starts with the first commercial use. The fee is
+    due annually in advance.
+4.4 The fee basis is determined and reported by the licensee itself. The
+    licensor may verify the fee basis by means of an audit (Section 7).
+4.5 No separate approval by the licensor is required; licensing is made
+    on request to info@julyve.de.
+
+5. DEFINITION OF IT OPEX
+
+5.1 IT OpEx (fee basis) is the operating IT budget of the licensee per
+    calendar year. This includes in particular:
+
+      a) IT personnel — costs for internal IT staff and personnel
+         performing IT functions;
+      b) external IT service providers (consulting, development,
+         operations, support);
+      c) software licenses (purchase, subscription and usage charges);
+      d) cloud costs (infrastructure, platforms, hosted services);
+      e) hardware maintenance (ongoing maintenance and operations
+         contracts).
+
+5.2 CapEx is not included — capital expenditure such as the purchase of
+    hardware or equipment (one-off purchases, depreciation). The ongoing
+    maintenance of such assets is part of the basis (see 5.1 e).
+
+6. TRUST PRINCIPLE — NO TECHNICAL LICENSE ENFORCEMENT
+
+6.1 The Software contains no technical license enforcement: no license
+    keys, no feature locks, no license server and no telemetry for license
+    monitoring. This license is trust-based.
+6.2 Functionality, performance and availability of the Software do not
+    depend on whether and how much is paid.
+6.3 The licensor relies on honest self-assessment and compliance by the
+    licensees.
+
+7. AUDIT RIGHTS
+
+7.1 In the event of well-founded suspicion of unauthorized commercial use,
+    the licensor is entitled to verify the use of the Software. Suspicion
+    may arise in particular from publicly visible deployments, third-party
+    hints or conspicuous usage environments.
+7.2 The audit is carried out in writing: a request including its reasons
+    to the licensee; information about the type and environment of use and
+    its classification (commercial / non-commercial); upon request,
+    evidence of the classification (e.g. tax-exemption notice, reference
+    of the educational institution or the open source project).
+7.3 The licensee answers within 30 calendar days.
+7.4 Where previously unlicensed commercial use is confirmed, licensing
+    takes place retroactively from the start of use (payment of the fee).
+    With prompt and cooperative clarification, no penalties or surcharges
+    apply.
+7.5 Abusive, harassing or mass audits are not permitted.
+
+8. MODIFICATIONS AND REDISTRIBUTION (SHARE-ALIKE)
+
+8.1 Reproduction, distribution and public making available of the
+    Software — unmodified or modified — is permitted.
+8.2 Modifications and derivative works are permitted. They must be fully
+    under this License (JASL) — with the same freedoms and the same
+    duties, in particular the commercial contribution under Section 4
+    unchanged in amount.
+8.3 With every redistribution, include or keep: this license text,
+    copyright notices, notices of changes made, and the reference to the
+    original source code.
+8.4 Additional terms restricting the rights of this License are not
+    permitted. This does not affect the right to use the Software within
+    larger systems under other licenses (aggregation), as long as the
+    Software as such is redistributed under JASL.
+
+9. PAYMENT MEANS RELATIONSHIP
+
+9.1 Commercial licensees pay into a partnership, not into a control
+    system. Commercial licensees receive:
+
+      a) support — priority support and direct responses;
+      b) updates — preferred access to releases and security updates;
+      c) consulting — onboarding, operations, architecture and training;
+      d) certification — Julyve certification of teams and installations.
+
+9.2 Free users are warmly welcome — community support via GitHub issues
+    and the public channels.
+9.3 Licensing runs via info@julyve.de — short, uncomplicated, personal.
+
+10. NO WARRANTY; LIMITATION OF LIABILITY
+
+10.1 The Software is provided "as is" without warranty of any kind, express
+     or implied, including merchantability, fitness for a particular
+     purpose, freedom from defects, uninterrupted availability and
+     non-infringement of third-party rights.
+10.2 The licensee bears the entire risk of use.
+10.3 To the extent permitted by law, the licensor is not liable for damages
+     of any kind arising from the use of or the inability to use the
+     Software.
+10.4 Liability for intent and gross negligence as well as mandatory
+     statutory liability (in particular under the German Product Liability
+     Act) remains unaffected.
+
+11. SOURCE AVAILABILITY
+
+11.1 The complete source code of the Software is publicly available on
+     GitHub. This ensures inspectability and reproducibility.
+11.2 No backdoors, hidden third-party access or unwanted connections are
+     added to the Software.
+
+12. TERMINATION
+
+12.1 Rights under this License terminate automatically if the licensee
+     breaches material provisions (in particular commercial use without
+     licensing despite being asked to comply) and does not remedy the
+     breach within 30 calendar days of written notice.
+12.2 The licensee may terminate this License at any time without notice by
+     ceasing use and deleting its copies.
+12.3 Termination does not affect the rights of third parties who received
+     the Software from the affected licensee lawfully under this License.
+
+13. GOVERNING LAW AND JURISDICTION
+
+13.1 This License is governed by the laws of the Federal Republic of
+     Germany. The United Nations Convention on Contracts for the
+     International Sale of Goods (CISG) is excluded.
+13.2 The place of jurisdiction is — as far as legally permissible — Berlin.
+
+14. FINAL PROVISIONS
+
+14.1 If any provision of this License is or becomes invalid, the validity
+     of the remaining provisions remains unaffected; the invalid provision
+     is replaced by the statutory provision closest to its economic
+     purpose.
+14.2 This License is the entire agreement regarding copyright use of the
+     Software. Separate agreements (e.g. support, consulting or
+     certification contracts) remain possible and independent.
+14.3 The licensor may publish future versions of this License (JASL x.y).
+     Modifications and redistribution take place under the JASL version
+     under which the Software was received. The licensor may additionally
+     dual-license the Software under its own differing licenses.
+14.4 The German version of this License is authoritative.
+
+================================================================================
+
+Lizenzierung / Licensing:  info@julyve.de
+Julyve — Architekturbuero fuer KI:  https://julyve.de
+(c) 2026 Architekturbuero fuer KI / Julyve
+================================================================================

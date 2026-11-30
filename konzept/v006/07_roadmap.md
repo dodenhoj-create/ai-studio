@@ -14,7 +14,7 @@
 | Sprint | Inhalt | Status |
 |---|---|---|
 | **Sprint 1** | Schema-Erweiterung: 23 Typen (inkl. 23. Typ `Objective` + Router-Validierung + Icon-Map), `ltree`, 4-Säulen-Ownership, polymorpher Lifecycle | ✅ done |
-| **Sprint 2** | LeanIX-Paritäts-UI: Dashboards (Katalog mit 4 Unter-Tabs, 5 vordefinierte Dashboards, Bento-Grid mit Widgets), Command Palette, Full View — E2E auf Test-Container verifiziert | ✅ done |
+| **Sprint 2** | EA-Standard-UI: Dashboards (Katalog mit 4 Unter-Tabs, 5 vordefinierte Dashboards, Bento-Grid mit Widgets), Command Palette, Full View — E2E auf Test-Container verifiziert | ✅ done |
 | **Sprint 3.1** | 28+ Reports (ECharts) — Katalog, Filter-Header, ECharts-Viewer mit Deep-Links; 13/13 Playwright-E2E-Checks, 28/28 Report-APIs 200 | ✅ done |
 | **Sprint 3** | Sovereign AI Gateway (Multi-Provider-Routing, PII-Scrubber, Token-Accounting, Circuit Breaker) + Backend-Härtung: Gunicorn + 3 UvicornWorker, orjson, Redis-Split (Cache `allkeys-lru` vs. Queue `noeviction`). 29/29 Tests PASS inkl. Live-Backend-Integration | ✅ done |
 | **Sprint 4** | Split-Screen Bridge (Top-Down-Init + idempotenter Bottom-Up-Sync mit relToChild-Pfaden), Drift Detector v2 mit 3 Drift-Klassen + AI-Owner-Deployment-Gate, More-Module, MCP Server, EA Assistant | ✅ done |
@@ -24,7 +24,7 @@
 
 ## 2. v005-Sprint-Rückblick (Plan ↔ Delivery)
 
-Der ursprüngliche v005-Roadmap-Plan (§ 9 aus konzept_julyve_005.md: 4 Sprints à 2 Wochen mit Schema → UI → Reports/Gateway → Bridge/Governance) wurde als Sprint-Kette realisiert. Was v005 als Plan sah, ist heute live: Unified Graph, LeanIX-Paritäts-UI, 28+ Reports, Sovereign Gateway, Split-Screen-Bridge mit Drift-Gate.
+Der ursprüngliche v005-Roadmap-Plan (§ 9 aus konzept_julyve_005.md: 4 Sprints à 2 Wochen mit Schema → UI → Reports/Gateway → Bridge/Governance) wurde als Sprint-Kette realisiert. Was v005 als Plan sah, ist heute live: Unified Graph, EA-Standard-UI, 28+ Reports, Sovereign Gateway, Split-Screen-Bridge mit Drift-Gate.
 
 ## 3. Multi-Tenant Chain (aus Multi-Tenant v3 § 11, v006-korrigiert)
 

@@ -1,0 +1,145 @@
+# KI-Entwicklung TEST - Example Docker Compose
+# ============================================================
+# Full variant of the test deployment: App + PostgreSQL + Redis A/B.
+# Mirrors docker-compose.yml but is self-contained: no build context,
+# no host paths, no external networks needed.
+#
+# Services:
+#   aistudio-test   FastAPI backend + static frontend (port 8081)
+#   postgres              PostgreSQL 16 (project database)
+#   redis-cache           Redis instance A - cache (allkeys-lru)
+#   redis-queue           Redis instance B - arq queues (noeviction + AOF)
+#
+# Usage:
+#   1. Copy .env.example to .env, fill in your values
+#   2. docker compose -f docker-compose.example.yml up -d
+#
+# App: http://localhost:8081
+# ============================================================
+
+name: aistudio-test
+
+services:
+  aistudio-test:
+    image: juliandodenhoff/aistudio-test:latest
+    container_name: aistudio-test
+    restart: unless-stopped
+    ports:
+      - "8081:80"
+    volumes:
+      # Persistent app data (uploads, local DB fallback files).
+      - aistudio-test-data:/app/data
+    env_file:
+      - .env
+    environment:
+      - TZ=Europe/Berlin
+      # Model assignments (KI_LLM_MODEL*) come from .env - see .env.example.
+      # Execution Layer (optional): Hermes-Desktop-Integration,
+      # Konfiguration siehe A2A_EXEC_* in .env.example.
+      - KI_MAIL_ENABLED=false
+      - KI_FIRST_USER_ADMIN=true
+      # Phase 2: PostgreSQL (shared postgres_db Container in shared-ai-net).
+      # ${POSTGRES_PASSWORD} kommt aus der Projekt-.env (Interpolation durch
+      # docker compose) — nicht hartcodieren. Tables landen im Schema
+      # PG_SCHEMA (database.py setzt search_path entsprechend).
+      - DATABASE_URL=postgresql://postgres:${POSTGRES_PASSWORD}@postgres:5432/postgresdb
+      - PG_SCHEMA=ki_entwicklung_test
+      # Phase 3.1: Redis + arq Queue (Konzept §19.9). Batch-Aufgaben
+      # (Verfeinerung, Code-Gen, Import) laufen als arq-Jobs; interaktive
+      # Chat-Endpoints bleiben DIREKT (keine 40 s Wartezeit). Ohne REDIS_URL
+      # läuft der alte Direktpfad (Gradual Migration).
+      - REDIS_URL=redis://ki-redis:6379
+      # A2A sidecar (optional - Hermes Agent integration).
+      # Disabled by default; enable only if you run a Hermes sidecar.
+      - A2A_SIDECAR_ENABLED=false
+      - A2A_EXEC_ENABLED=false
+      # Sprint 3.2 (v005 §4.2.2): Gunicorn + UvicornWorker statt hot-reload.
+      # Worker-Formel W = 2 × vCPU + 1 gilt pro dediziertem Web-Pod (Host:
+      # 8C/16T → 17). Im Test-Einzel-Container mit in-process-arq-Workern
+      # zählt die Container-Quota: 3 Uvicorn-Workers + 2 arq-Loops (Pod 1).
+      # Zum Deaktivieren (Hot-Reload-Dev-Modus): Variable entfernen.
+      - KI_GUNICORN_WORKERS=3
+      - KI_GUNICORN_TIMEOUT=310
+      # Sprint 3.3 (v005 §4.2.5): Redis-Split — Instanz A (Cache, allkeys-lru)
+      # + Instanz B (Queues/Rate-Limit/PubSub, noeviction + AOF). Die Backend-
+      # ENVs zeigen auf B ( QUEUES/RATE/PUBSUB — Zustand darf nicht evicten);
+      # Cache-Zugriffe via KI_CACHE_REDIS_URL auf A.
+      - REDIS_URL=redis://redis-queue-test:6379
+      - KI_CACHE_REDIS_URL=redis://redis-cache-test:6379
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis-cache:
+        condition: service_healthy
+      redis-queue:
+        condition: service_healthy
+
+  # Sprint 3.3 (§4.2.5): Redis-Instanz A — Graph-/Facet-/Dashboard-Cache.
+  # allkeys-lru + 8 GB Budget (Enterprise-Target); im Dev 256 mb.
+  # LRU-Verdrängung ist hier FEATURE (Generation-Counter-Trick: alte
+  # Rev-Generationen verdrängen sich selbst, §4.2.5).
+  redis-cache:
+    image: redis:7-alpine
+    container_name: redis-cache-test
+    restart: unless-stopped
+    command: >
+      redis-server
+      --maxmemory 256mb
+      --maxmemory-policy allkeys-lru
+    volumes:
+      - redis-cache-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Sprint 3.3 (§4.2.5): Redis-Instanz B — arq Job-Queues, Rate-Limiter,
+  # WebSocket Pub/Sub. noeviction + AOF-Persistenz: verlorene Queue-Jobs
+  # = verlorene Nutzer-Aufgaben, Eviction hier verboten.
+  redis-queue:
+    image: redis:7-alpine
+    container_name: redis-queue-test
+    restart: unless-stopped
+    command: >
+      redis-server
+      --maxmemory 256mb
+      --maxmemory-policy noeviction
+      --appendonly yes
+      --appendfsync everysec
+    volumes:
+      - redis-queue-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # PostgreSQL 16 - project database.
+  # Use an external/shared Postgres instead? Then remove this service and
+  # point DATABASE_URL at your instance (service key must match its hostname).
+  postgres:
+    image: postgres:16-alpine
+    container_name: ki-postgres-test
+    restart: unless-stopped
+    environment:
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - POSTGRES_DB=postgresdb
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgresdb"]
+      interval: 10s
+      timeout: 5s
+      start_period: 15s
+      retries: 5
+
+
+volumes:
+  aistudio-test-data:
+  postgres-data:
+  redis-cache-data:
+  redis-queue-data:

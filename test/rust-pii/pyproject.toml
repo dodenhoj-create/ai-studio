@@ -1,0 +1,17 @@
+# maturin-Build-Backend (PyO3-Extension julyve_pii).
+# Achtung: Host ist Windows, das Zielsystem ist der Linux-Container
+# (aistudio-test, Python 3.11, glibc 2.41) -> Build via Docker:
+#   docker run --rm -v "<projekt>:/io" ghcr.io/pyo3/maturin build --release
+[build-system]
+requires = ["maturin>=1.7,<2"]
+build-backend = "maturin"
+
+[project]
+name = "julyve_pii"
+version = "0.1.0"
+requires-python = ">=3.8"
+description = "Rust PII vault: AES-256-GCM + HMAC-SHA256 blind index"
+classifiers = ["Private :: Do Not Upload"]
+
+[tool.maturin]
+module-name = "julyve_pii"

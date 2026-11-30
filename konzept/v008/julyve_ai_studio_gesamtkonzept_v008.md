@@ -15,7 +15,7 @@
 
 1. **Kapitel 00 — Zielbild, Vision & Strategieprinzipien (Chat First, Kanban First & Rust First)**
 2. **Kapitel 01 — Kanonisches 3-Ebenen-Datenmodell (24 Typen), Chat-Persistenz, RLS & 4-Säulen-Ownership**
-3. **Kapitel 02 — UI-Konzept v008: 5-Haupt-Navigationen (Chat-Einstieg), SAP-LeanIX-Parität & Split-Screen-Bridge**
+3. **Kapitel 02 — UI-Konzept v008: 5-Haupt-Navigationen (Chat-Einstieg), EA-Inventory & Split-Screen-Bridge**
 4. **Kapitel 03 — A2A-Sidecar-Architektur (Hermes), Hybrid-RAG (gBrain), KI-Software-Factory & Isolierte RE-Container**
 5. **Kapitel 04 — Multi-Tenant-Architektur, Public Workspace (Vorlagen-Gallery), Zweistufiges RBAC & API-Keys**
 6. **Kapitel 05 — Bezahlmodell, Free-Viewer-Hebel, Micro-Cent-Credit-Ledger & BYOK**
@@ -56,7 +56,7 @@ Unter der Haube vereint Julyve AI Studio als weltweit erste Plattform **drei Ebe
                      │ stellt Laufzeit, Netzwerk & Guardrails bereit        │ 4. Auto-Deploy
                      ▼                                                      │ (Kanban + A2A)
 ┌───────────────────────────────────────────────────────────────────────────┴────────────────┐
-│ EBENE 1: EAM INVENTORY & GOVERNANCE LAYER (12 SAP-LeanIX-paritätische Typen)               │
+│ EBENE 1: EAM INVENTORY & GOVERNANCE LAYER (12 kanonische EA-Standard-Typen)                 │
 │  • Objective | ITArchitecture | BusinessCapability | Process | UserGroup | Project         │
 │  • Application | Interface | DataObject | ITComponent | Provider | TechnicalStack          │
 │  • Verbindliches 4-Säulen-Ownership (Business, Data, IT & AI Owner) + Quality Seal Gate    │
@@ -239,7 +239,7 @@ CREATE TABLE chat_attachments (
 
 ---
 
-## Kapitel 02: UI-Konzept v008 — 5-Haupt-Navigationen (Chat-Einstieg), SAP-LeanIX-Parität & Split-Screen-Bridge
+## Kapitel 02: UI-Konzept v008 — 5-Haupt-Navigationen (Chat-Einstieg), EA-Inventory & Split-Screen-Bridge
 
 ### 2.1 Globale Top-Navigationsleiste v008 (`https://aistudio.julyve.de`)
 
@@ -265,7 +265,7 @@ Mit v008 rückt **`💬 Chat`** an die erste Position der Hauptnavigation. Die N
 | **1** | **💬 Chat** *(Neu als #1 in v008)* | `/w/{slug}/chat` | **Einstieg & Sidecar-Brainstorming via A2A:** Linke Sidebar mit Chat-Historie (Suche, Umbenennen, Löschen, Pinnen), zentraler Streaming-Chat (SSE), `+`-Upload für Anforderungen/Binaries (isolierte RE-Pipeline), interaktive Projekt-Action-Cards (`[⚡ Im AI Studio öffnen]`). |
 | **2** | **⚡ AI Studio** | `/w/{slug}/studio` | **Entwicklung (Idee → Code → Deploy):** Split-Screen-Bridge (links EAM-Guardrails aus Ebene 1, rechts TOGAF-Entwicklungsbaum aus Ebene 2), deterministischer $2^n$-Entscheidungstabellen-Editor, 9-Phasen-Reverse-Engineering-Wizard, Architecture Board & Kanban-Pipeline-Monitor. |
 | **3** | **📋 Inventory** | `/w/{slug}/inventory` | **Dokumentation (Deployte Software & EAM):** Hochperformante **AG Grid v32** Tabelle (Server-Side Row Model), Live-Facetten-Sidebar (Layer-Switch L0 / L1 / L2), 4-Owner-Spalte, `Set Your Role`-Popover, `Data Quality Insights`-Drawer und direkte Brücke `🔗 L2-App / 💬 Im Chat besprechen`. |
-| **4** | **📈 Reports** | `/w/{slug}/reports` | **Analyse & Enterprise-Reports:** Alle **28+ LeanIX-paritätischen Enterprise-Reports** auf Basis von Apache ECharts 5.5 (TIME-Portfolio, Capability Maps, Technology Radar, Interface Circle Map, TCO, Lifecycle & Obsolescence). |
+| **4** | **📈 Reports** | `/w/{slug}/reports` | **Analyse & Enterprise-Reports:** **28+ EA-Standard-Reports** auf Basis von Apache ECharts 5.5 (TIME-Portfolio, Capability Maps, Technology Radar, Interface Circle Map, TCO, Lifecycle & Obsolescence). |
 | **5** | **📉 Diagrams** | `/w/{slug}/diagrams` | **Visualisierung & Data-Explorer:** 5 Diagramm-Modi (*Data Flow*, *Free Draw*, *Lucidchart Integration*, *HLD*, *HLD Phoenix As-Is/To-Be*) über `<JulyveUnifiedCanvas />` (AntV G6 v5 WebGL für $>10.000$ Knoten; React Flow v12 für interaktive HLD- und TOGAF-Bäume). |
 | **+** | **More ▾** *(Sekundär-Menü)* | `/w/{slug}/...` | **📊 Dashboards** *(bestehendes Bento-Cockpit; Überarbeitungs-Konzept gemäß v008 zurückgestellt)*, **📦 Public Vorlagen-Gallery**, *Architecture Board (`/board`)*, *To-Dos & Action Items*, *Surveys*, *Presentations*, *ADR*, *SBOM Explorer (CycloneDX)*, *Projekt-Forum (`#forum`)* sowie *Extension Hub & MCP Registry*. |
 

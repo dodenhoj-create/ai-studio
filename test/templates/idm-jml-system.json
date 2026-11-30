@@ -1,0 +1,128 @@
+{
+  "id": "idm-jml-system",
+  "name": "IDM-System mit JML (Logistikfirma) — VORLAGE",
+  "version": 1,
+  "beschreibung": "Vorlage aus dem Dogfood-Demoprojekt (IPD-2026-001, 2026-11-29): Identity-Management fuer Logistikfirmen mit RBAC-Rollen (admin, logistik-mitarbeiter, partner), JML-Prozessen (Joiner/Mover/Leaver), 2^n-validierter Entscheidungstabelle, MidPoint-Basis-Deployment, Secure-by-Design-Defaultswerten und Container-Deployment (docker-compose). Anwenden: Idee anlegen, dann im Detail 'Daten (JSON)' > Template 'idm-jml-system' waehlen (od. Template-Dialog).",
+  "variablen": {
+    "firma": "Logistikfirma",
+    "domain": "logistik-test.de"
+  },
+  "typen": ["konzept", "datenmodell", "entscheidungstabelle", "design", "modul", "code", "test"],
+  "baum": {
+    "type": "konzept",
+    "title": "MidPoint als IDM-Plattform ({{projekt}})",
+    "beschreibung": "Empfohlene Loesung (KI-Alternativenpruefung): Evolveum MidPoint — deckt RBAC und JML nativ ab, erweiterte Konnektoren; Integration in WWS/Lager/Mail via SSO/Connectors.",
+    "data": {"loesung": "Evolveum MidPoint", "empfohlen": true},
+    "kinder": [
+      {
+        "type": "datenmodell",
+        "title": "RBAC-Datenmodell (User, Role, Permission, JML-Ziele)",
+        "beschreibung": "Entitaeten User (id, name, email, role, active — PII: name/email AES-256-GCM + Blind Index), Role (id, name, permissions), Permission (id, user_id, resource, action). JML-Ziel: Joiner provisioniert, Mover passt Rollen, Leaver deaktiviert.",
+        "data": {
+          "entitaeten": [
+            {"name": "User", "attribute": ["id", "name (PII)", "email (PII)", "role", "active"]},
+            {"name": "Role", "attribute": ["id", "name", "permissions[]"]},
+            {"name": "Permission", "attribute": ["id", "user_id", "resource", "action"]}
+          ]
+        }
+      },
+      {
+        "type": "entscheidungstabelle",
+        "title": "JML-Zugriffsregeln (admin/mitarbeiter/partner/keine)",
+        "beschreibung": "2^n-validierte Entscheidungstabelle aus dem Demoprojekt: admin → alle-crud; mitarbeiter/partner → weiter_pruefen (Ressourcenkonkretisierung); keine → verweigern; Else → verweigern.",
+        "data": {
+          "bedingungen": [{"name": "rolle", "werte": ["admin", "mitarbeiter", "partner", "keine"]}],
+          "aktionen": [{"name": "zugriff", "werte": ["erlauben", "verweigern", "weiter_pruefen"]}],
+          "regeln": [
+            {"id": "R1", "bedingungen": {"rolle": "admin"}, "aktionen": {"zugriff": "erlauben"}},
+            {"id": "R2", "bedingungen": {"rolle": "mitarbeiter"}, "aktionen": {"zugriff": "weiter_pruefen"}},
+            {"id": "R3", "bedingungen": {"rolle": "partner"}, "aktionen": {"zugriff": "weiter_pruefen"}},
+            {"id": "R4", "bedingungen": {"rolle": "keine"}, "aktionen": {"zugriff": "verweigern"}}
+          ],
+          "else_aktion": {"zugriff": "verweigern"}
+        }
+      }
+    ]
+  },
+  "objekte": [
+    {
+      "type": "konzept",
+      "title": "MidPoint als IDM-Plattform ({{projekt}})",
+      "beschreibung": "Empfohlene Loesung: Evolveum MidPoint — RBAC + JML nativ, Konnektoren fuer WWS/Lager/Mail; SSO-Anbindung.",
+      "data": {"loesung": "Evolveum MidPoint", "empfohlen": true}
+    },
+    {
+      "type": "konzept",
+      "title": "Eigenbau-RBAC als Alternative (Variante)",
+      "beschreibung": "Eigenbau (Keycloak/Custom) nur wenn MidPoint zu schwer fuer {{firma}} waere — Mehrheit der Regeln identisch zur ET.",
+      "data": {"loesung": "Keycloak + custom RBAC", "empfohlen": false}
+    },
+    {
+      "type": "datenmodell",
+      "title": "RBAC-Datenmodell (User, Role, Permission, JML-Ziele)",
+      "beschreibung": "User (id, name (PII), email (PII), role, active), Role (id, name, permissions), Permission (id, user_id, resource, action). JML: Joiner provisioniert, Mover wechselt Rollen, Leaver deaktiviert.",
+      "data": {
+        "entitaeten": [
+          {"name": "User", "attribute": ["id", "name (PII)", "email (PII)", "role", "active"]},
+          {"name": "Role", "attribute": ["id", "name", "permissions[]"]},
+          {"name": "Permission", "attribute": ["id", "user_id", "resource", "action"]}
+        ]
+      }
+    },
+    {
+      "type": "entscheidungstabelle",
+      "title": "JML-Zugriffsregeln (admin/mitarbeiter/partner/keine)",
+      "beschreibung": "2^n-validierte ET aus dem Demoprojekt (R1-R4 + Else-Verweigerung).",
+      "data": {
+        "bedingungen": [{"name": "rolle", "werte": ["admin", "mitarbeiter", "partner", "keine"]}],
+        "aktionen": [{"name": "zugriff", "werte": ["erlauben", "verweigern", "weiter_pruefen"]}],
+        "regeln": [
+          {"id": "R1", "bedingungen": {"rolle": "admin"}, "aktionen": {"zugriff": "erlauben"}},
+          {"id": "R2", "bedingungen": {"rolle": "mitarbeiter"}, "aktionen": {"zugriff": "weiter_pruefen"}},
+          {"id": "R3", "bedingungen": {"rolle": "partner"}, "aktionen": {"zugriff": "weiter_pruefen"}},
+          {"id": "R4", "bedingungen": {"rolle": "keine"}, "aktionen": {"zugriff": "verweigern"}}
+        ],
+        "else_aktion": {"zugriff": "verweigern"}
+      }
+    },
+    {
+      "type": "design",
+      "title": "HLD: MidPoint Basis-Deployment (wie?)",
+      "beschreibung": "High Level Design: MidPoint-Container + Postgres, Rollenkatalog (admin, logistik-mitarbeiter, partner), User-Import via CSV/HR-Export, Audit-Log pseudonymisiert.",
+      "data": {"hld_typ": "zielarchitektur"}
+    },
+    {
+      "type": "modul",
+      "title": "Rollenkatalog: admin / logistik-mitarbeiter / partner",
+      "beschreibung": "RoleType-XMLs mit OID-Registry; admin = Vollzugriff (JML-Regel), logistik-mitarbeiter = create+read+update auf ShipmentType, partner = read-only.",
+      "data": {}
+    },
+    {
+      "type": "modul",
+      "title": "User-Import und JML-Jobs (Joiner/Mover/Leaver)",
+      "beschreibung": "CSV/HR-Import → UserType-Definition; Pflichtfelder (Name, E-Mail, mitarbeiterId); Statuswechsel via JML-Ereignisse.",
+      "data": {}
+    },
+    {
+      "type": "code",
+      "title": "docker-compose.yml",
+      "beschreibung": "Container-Deployment MidPoint + Postgres; DB-Passwort als Secret-Datei, Healthchecks, DENY_ALL-artige Restriktion (nur interne Kommunikation Ports).",
+      "data": {
+        "sprache": "yaml",
+        "code": "services:\n  idm-midpoint:\n    image: evolveum/midpoint:4.9-lts\n    container_name: idm-midpoint\n    ports:\n      - \"11711:8080\"\n    depends_on:\n      idm-db:\n        condition: service_healthy\n    environment:\n      - MIDPOINT_HOME=/opt/midpoint\n    restart: unless-stopped\n  idm-db:\n    image: postgres:16-alpine\n    container_name: idm-db\n    environment:\n      - POSTGRES_DB=midpoint\n      - POSTGRES_USER=midpoint\n      - POSTGRES_PASSWORD_FILE=/run/secrets/db_pass\n    secrets:\n      - db_pass\n    volumes:\n      - idm-db-data:/var/lib/postgresql/data\n    healthcheck:\n      test: [\"CMD-SHELL\", \"pg_isready -U midpoint\"]\n      interval: 10s\n      timeout: 5s\n      retries: 5\nvolumes:\n  idm-db-data:\nsecrets:\n  db_pass:\n    file: ./db_pass.txt\n"
+      }
+    },
+    {
+      "type": "test",
+      "title": "ET-Tests: 2^n-Kombinationen und Else-Regel",
+      "beschreibung": "Vollabdeckungstest der JML-Zugriffsregeln: 4 Bedingungskombinationen + Else. Expect: admin=erlauben, mitarbeiter/partner=weiter_pruefen, keine=verweigern.",
+      "data": {}
+    },
+    {
+      "type": "attribut",
+      "title": "Sicherheit: PII-Verschluesselung und Audit",
+      "beschreibung": "Attribut-Saeule: name/email AES-256-GCM + Blind Index; Passwoerter bCrypt, nie in Logs; Audit-Events pseudonymisiert (SHA-256+Namespace); Deployment nur mit Human-Approval (MFA-TOTP).",
+      "data": {"pii": ["name", "email"], "krypto": "AES-256-GCM", "audit": "pseudonymisiert"}
+    }
+  ]
+}

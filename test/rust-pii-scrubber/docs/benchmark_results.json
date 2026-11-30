@@ -1,0 +1,51 @@
+{
+ "meta": {
+  "python": "3.11.18",
+  "engine": "1.1.0",
+  "sizes": [
+   10000,
+   100000,
+   1000000
+  ],
+  "repeats": 5,
+  "warmup": 1
+ },
+ "scrub": {
+  "10000": {
+   "rust_s": 0.001265,
+   "python_s": 0.002211,
+   "legacy_s": 0.001634,
+   "speedup_vs_python": 1.7,
+   "speedup_vs_legacy": 1.3,
+   "matches": 5
+  },
+  "100000": {
+   "rust_s": 0.012952,
+   "python_s": 0.019998,
+   "legacy_s": 0.015286,
+   "speedup_vs_python": 1.5,
+   "speedup_vs_legacy": 1.2,
+   "matches": 5
+  },
+  "1000000": {
+   "rust_s": 0.127868,
+   "python_s": 0.200325,
+   "legacy_s": 0.1613,
+   "speedup_vs_python": 1.6,
+   "speedup_vs_legacy": 1.3,
+   "matches": 6
+  }
+ },
+ "rehydrate": {
+  "10000": {
+   "rust_s": 1.4e-05
+  },
+  "100000": {
+   "rust_s": 0.000317
+  },
+  "1000000": {
+   "rust_s": 0.004435
+  }
+ },
+ "legacy_scrub": {}
+}

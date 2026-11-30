@@ -1,4 +1,4 @@
-# Julyve v006 — Dokument 02: UI-Konzept (LeanIX-Parität + KI-Brücke)
+# Julyve v006 — Dokument 02: UI-Konzept (EA-Inventory + KI-Brücke)
 
 **Version:** v006 (Dokument-Sammlung)
 **Datum:** 07.11.2026
@@ -24,12 +24,12 @@ Zusätzlich zur Command-Palette-Hotkey (§ 8) enthält die TopNav die durchgäng
 
 Die 6 Hauptnavigationspunkte:
 
-1. **`Dashboards` (`/dashboards`)** — 100 % LeanIX-paritätisch: `All Dashboards | Predefined | User-Defined | Shared with Me`. Vordefinierte Mandanten-Dashboards: *AHD Executive*, *GEHE Application & Dataflow*, *CIO FinOps & Cloud Cost*, *EU AI Act & GRC Compliance*, *Architecture Board & AI Delivery*. Konfigurierbare Bento-Grid-Widgets: *My To-Dos & Ownership Sign-Offs*, *My Surveys*, *Meine aktiven Anwendungen*, *Quality Seal Breakdown* (Donut), *Lifecycle-Verteilung* (Stacked Bar über 5 Phasen), *Subscribed Fact Sheets*, *Activity Stream* (Live-Feed aller manuellen Edits, Board-Entscheidungen, KI-Deployments), *Quick Links*.
+1. **`Dashboards` (`/dashboards`)** — EA-Standard-Dashboards: `All Dashboards | Predefined | User-Defined | Shared with Me`. Vordefinierte Mandanten-Dashboards: *AHD Executive*, *GEHE Application & Dataflow*, *CIO FinOps & Cloud Cost*, *EU AI Act & GRC Compliance*, *Architecture Board & AI Delivery*. Konfigurierbare Bento-Grid-Widgets: *My To-Dos & Ownership Sign-Offs*, *My Surveys*, *Meine aktiven Anwendungen*, *Quality Seal Breakdown* (Donut), *Lifecycle-Verteilung* (Stacked Bar über 5 Phasen), *Subscribed Fact Sheets*, *Activity Stream* (Live-Feed aller manuellen Edits, Board-Entscheidungen, KI-Deployments), *Quick Links*.
 2. **`Inventory` (`/inventory`)** — tabellarische Schaltzentrale für alle Fact Sheets (§ 3).
 3. **`Reports` (`/reports`)** — alle 28+ Enterprise-Reports inkl. persönlicher Sektion (`Shared with Me`, `Recently Used`, `My Reports`, `Favorites`) (§ 4).
 4. **`Diagrams` (`/diagrams`)** — 5 Diagramm-Modi, 28+ gespeicherte Architektur-Views (§ 5).
 5. **`⚡ AI Studio & Board` (`/studio` & `/board`)** — der Julyve-USP: Architecture-Board-Kanban (`BOARD_DRAFT` → `BOARD_APPROVED`), TOGAF-KI-Canvas (`idee` bis `code`/`test`), $2^n$-Entscheidungstabellen-Editor, 9-Phasen Legacy-Reverse-Engineering-Wizard, Run Environments (Ebene 0). Details: `03_ki_entwicklung.md`.
-6. **`More ▾`** — Governance-Erweiterungen, 100 % LeanIX-paritätisch: *To-Dos & Action Items* (aus gebrochenen Seals, Board-Auflagen, fehlenden Ownern, Drift-Alerts), *Surveys* (Kampagnen-Engine an BO/DO), *Presentations* (Live-Präsentationsmappen ohne PowerPoint-Export-Verlust), *Architecture Decisions* (ADR-Register), *SBOM* (CycloneDX/SPDX-Explorer, Log4j-/CVE-Blast-Radius in 1 Klick), *Reference Catalog* (Vendor-Lifecycles, Standard-Capabilities), *Portals* (Fachbereichs-Self-Service), *Extension Hub & MCP Registry* (Azure, AWS, OEDIV, BMC Helix, Signavio, Lucidchart + MCP-Server-Tools/A2A-Runner), *EA & AI Assistant* (globaler Slide-Over per `Alt+A`).
+6. **`More ▾`** — Governance-Erweiterungen: *To-Dos & Action Items* (aus gebrochenen Seals, Board-Auflagen, fehlenden Ownern, Drift-Alerts), *Surveys* (Kampagnen-Engine an BO/DO), *Presentations* (Live-Präsentationsmappen ohne PowerPoint-Export-Verlust), *Architecture Decisions* (ADR-Register), *SBOM* (CycloneDX/SPDX-Explorer, Log4j-/CVE-Blast-Radius in 1 Klick), *Reference Catalog* (Vendor-Lifecycles, Standard-Capabilities), *Portals* (Fachbereichs-Self-Service), *Extension Hub & MCP Registry* (Azure, AWS, OEDIV, BMC Helix, Signavio, Lucidchart + MCP-Server-Tools/A2A-Runner), *EA & AI Assistant* (globaler Slide-Over per `Alt+A`).
 
 ## 3. Inventory (`/inventory`) — AG Grid
 
@@ -64,7 +64,7 @@ Repliziert das AHD-Sandbox-Layout und erweitert es um Ownership- und KI-Funktion
 
 Jeder Report nutzt denselben globalen Filter-Header (Zeitraum / Time-Travel-Stichtag, `UserGroup` wie AHD/GEHE, `BusinessCapability`, Tags, Lifecycle) und persönliche Sektionen. Alle Reports laufen auf Apache ECharts 5.5 (Canvas/WebGL) — Engine-Begründung: `06_technologie_stack.md § 3`.
 
-| Kategorie | Reports (Parität zur AHD/GEHE-Sandbox) | Julyve-Mehrwert |
+| Kategorie | Reports (EA-Standard-Reports der AHD/GEHE-Sandbox) | Julyve-Mehrwert |
 |---|---|---|
 | Application Portfolio (8) | Landscape, Landscape with TCO, Landscape with TIME, Matrix, Portfolio TIME-Bubble, Radar, Roadmap, Sourcing & Usage | Rechtsklick auf `Eliminate`/`Migrate`-App startet direkt einen `ITArchitecture`-Ablöse-Entwurf fürs Board |
 | Architektur-Board (3) | Board Matrix, Board Radar, Board Roadmap | Live-Fortschritt der Ebene-2-KI-Generierung im Zeitstrahl |

@@ -1,0 +1,289 @@
+* { box-sizing: border-box; }
+html, body, #root { margin: 0; padding: 0; height: 100%; }
+body { background: #14161a; color: #e8eaed; font-family: system-ui, sans-serif; }
+
+/* Kein horizontales Scrollen / Gummiband-Effekt auf Mobile */
+html, body { overflow-x: hidden; }
+
+/* ============================================================
+   Mobile (≤ 900px): Tab-Layout statt drei fixer Panels.
+   Aktive Panel-Höhe = 100vh minus Tab-Bar (48px) minus Header.
+   Es wird immer nur EIN Panel gerendert (React Flow braucht echte
+   Dimensionen — in einem display:none-Container bleibt der Canvas leer).
+   ============================================================ */
+
+/* Mobile-Wurzel: dynamische Viewport-Höhe (Bug 1 + Bug 2).
+   `100vh` ist auf iOS Safari die GROSSE Fläche (ohne URL-Bar) — der untere
+   Rand des Layouts (Chat-Eingabe) lag dann hinter der URL-Bar und war nicht
+   erreichbar. `100dvh` folgt der sichtbaren Fläche (URL-Bar ein/aus).
+   `100vh` bleibt als Fallback für Browser ohne `dvh`-Support stehen. */
+.mobile-root {
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.mobile-tabs {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 48px;
+  display: flex;
+  background: #1b1e24;
+  border-top: 1px solid #2a2e35;
+  z-index: 40;
+  padding-bottom: env(safe-area-inset-bottom, 0);
+}
+
+.mobile-tab-btn {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  background: transparent;
+  border: none;
+  color: #9aa0a6;
+  font-family: system-ui, sans-serif;
+  font-size: 10px;
+  cursor: pointer;
+  padding: 0;
+  min-width: 0;
+  -webkit-tap-highlight-color: transparent;
+}
+.mobile-tab-btn .icon { font-size: 17px; line-height: 1.1; }
+.mobile-tab-btn.active { color: #4c8bf5; font-weight: 700; }
+.mobile-tab-btn:active { background: #23262c; }
+
+/* Bereich zwischen Header und Tab-Bar — genau ein Panel, volle Höhe.
+   Die Tab-Bar ist position:fixed (aus dem Flow), deshalb wird ihr Platz hier
+   per padding-bottom reserviert; sonst würde das Panel unter der Leiste liegen.
+   `overflow: hidden` macht dieses Element zum Höhen-Anker: das aktive Panel
+   bekommt eine definierte Höhe und darf selbst scrollen (kein Doppel-Scroll). */
+.mobile-panel {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  padding-bottom: calc(48px + env(safe-area-inset-bottom, 0px));
+}
+.mobile-panel > * { height: 100%; min-height: 0; }
+
+.mobile-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  flex-shrink: 0;
+  padding: 0 10px;
+  border-bottom: 1px solid #2a2e35;
+  font-family: system-ui, sans-serif;
+  background: #17191e;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+.mobile-header::-webkit-scrollbar { display: none; }
+/* Verstecke Workspace-Switcher + UserMenu in der Projekt-Header auf Mobile — Platzmangel */
+.mobile-header > span:last-child { display: none; }
+/* More + Assistant Buttons nicht zusammendrücken */
+.mobile-header button { flex-shrink: 0; }
+
+/* Zurück-Button: 36px+ Touch-Target */
+.mobile-back { min-height: 34px; }
+
+/* Schwebende Canvas-Toolbar (⊕ Alles / ⊖ Reduzieren) */
+.canvas-toolbar-btn:hover { border-color: #4c8bf5 !important; }
+.canvas-toolbar-btn:active { background: rgba(60,66,78,0.95) !important; }
+
+/* ============================================================
+   Kartenstapel-Modell (§18.5b)
+
+   Variantengruppen liegen als Stapel übereinander: die AKTIVE Variante
+   (Vordergrund) steht vorne auf der Dagre-Position, alle übrigen
+   (Hintergrund) liegen leicht versetzt (+20, -15) und auf scale(0.96)
+   dahinter. Es gibt KEINE Transparenz mehr — die Hintergrund-Karte ist
+   voll sichtbar, nur kleiner und mit grauem 1px-Rahmen abgesetzt, damit
+   ein Klick sie nach vorne holen kann (Canvas bleibt, keine Details).
+
+   Der Wechsel läuft ausschließlich über den `activeVariants`-State und
+   animiert per CSS (transform/border/box-shadow, 200ms). Ein setNodes()
+   im Hover-Handler würde die von React Flow gemessenen Node-Dimensionen
+   verwerfen — die Karte wird dann kurz auf visibility:hidden gesetzt und
+   neu gemessen, wodurch mouseleave/mouseenter in einer Schleife feuert.
+   Ein Hover-Anheben gibt es deshalb bewusst nicht.
+   ============================================================ */
+.objekt-variante-hintergrund {
+  opacity: 1 !important;               /* KEINE Transparenz! */
+  transform: scale(0.96);
+  border: 1px solid #555 !important;   /* grauer Rahmen statt Statusfarbe */
+  box-shadow: 0 4px 12px rgba(0, 0, 0, .3);
+  transition: transform 200ms ease, border 200ms ease, box-shadow 200ms ease;
+}
+/* Explizite Vordergrund-Regel: hält den Übergang auch beim Zurückfallen in
+   den Vordergrund symmetrisch (transform scale(1) kommt aus dem Inline-Style
+   nicht mehr — hier gesetzt, damit die 200ms-Animation greift). */
+.objekt-variante-vordergrund {
+  opacity: 1;
+  transform: scale(1);
+  transition: transform 200ms ease, border 200ms ease, box-shadow 200ms ease;
+}
+
+/* „Details →"-Button auf der aktiven Variante: der erste Klick holt eine
+   Hintergrund-Karte nur nach vorne, dieser Button öffnet das Detail-Panel. */
+.objekt-details-btn {
+  position: absolute; top: -10px; left: -10px;
+  font-family: system-ui, sans-serif; font-size: 10px; line-height: 17px;
+  padding: 1px 6px; border-radius: 4px; cursor: pointer;
+  background: #2a3b52; border: 1px solid #3d5175; color: #e8eaed;
+  white-space: nowrap;
+}
+.objekt-details-btn:hover {
+  background: #34496a; border-color: #4c8bf5;
+}
+
+/* Token-Badge: dezente Pill, gleiche Höhe wie Status-/Typ-Labels.
+   Bleibt auf ALLEN Varianten sichtbar — auch im Hintergrund (§18.5b). */
+.objekt-token-badge { line-height: 15px; }
+
+/* ============================================================
+   Kanban-Board (§18.7): vier Spalten, Karten per Drag & Drop
+   ============================================================ */
+.kanban-karte:hover { border-color: #4c8bf5 !important; }
+.kanban-karte:active { cursor: grabbing; }
+/* Vier Spalten: auf Desktop nebeneinander, sonst gestapelt (Mobile-Klasse
+   kommt aus dem Component-State; hier nur Hover-/Fokus-Feinheiten). */
+.kanban-karte button { white-space: nowrap; }
+.kanban-karte button:disabled { cursor: not-allowed; }
+
+/* Projekt-Chat: Textblöcke der KI-Antwort umbrechen sauber */
+.projekt-chat textarea:focus { border-color: #4c8bf5 !important; }
+.desktop-view-btn:hover { background: #23262c; }
+
+/* ============================================================
+   Agentic Actions (§18.5, Schritt 3)
+   ============================================================ */
+
+/* Aktions-Karten im Projekt-Chat: Hover hebt die anwendbare Aktion an. */
+.aktions-karte:hover { border-color: #4c8bf5 !important; }
+.aktions-karte .aktions-ziel { word-break: break-word; }
+
+/* Highlight einer Aktion: gelbe Border für 3 Sekunden (Wert kommt aus App.tsx,
+   hier nur der weiche Übergang). */
+.objekt-hervorgehoben {
+  transition: border-color 150ms ease-out, box-shadow 150ms ease-out;
+}
+
+/* Toast-Stack: Bestätigungen ausgeführter Aktionen. Unten links, über der
+   Fehler-/Tab-Leiste, damit sie in allen Layouts sichtbar bleiben. */
+.toast-stack {
+  position: fixed;
+  left: 12px;
+  bottom: 12px;
+  z-index: 200;
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 6px;
+  max-width: min(420px, calc(100vw - 24px));
+  pointer-events: none;
+}
+.toast {
+  border: 1px solid #343941;
+  border-radius: 6px;
+  padding: 7px 11px;
+  font-family: system-ui, sans-serif;
+  font-size: 12px;
+  line-height: 1.35;
+  word-break: break-word;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, .45);
+  animation: toast-in 140ms ease-out;
+}
+@keyframes toast-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* Lade-Animation für mehrstufige KI-Aktionen (z.B. „Vollständig abstrahieren"
+   §18.9.5b: mehrere KI-Calls, 30-60 s). Dreht das Sanduhr-Symbol. */
+.spin { display: inline-block; animation: spin 1.6s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+@media (max-width: 900px) {
+  /* Vier Tabs: Label darf nicht umbrechen */
+  .mobile-tabs .mobile-tab-btn span:last-child {
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    max-width: 100%;
+  }
+  /* Kanban: Karten und Status-Buttons als 36px-Touch-Targets */
+  .kanban-karte { min-height: 64px; }
+  .kanban-karte button { min-height: 34px; }
+  .kanban-spalten { grid-template-columns: 1fr !important; }
+
+  /* Aktions-Karten (§18.5) auf Mobile: 34px-Touch-Target, Toast-Stack über
+     der Tab-Bar statt dahinter. */
+  .aktions-karte { min-height: 56px; }
+  .aktions-karte button { min-height: 34px; padding: 8px 14px; font-size: 13px; }
+  .toast-stack { bottom: calc(56px + env(safe-area-inset-bottom, 0px)); }
+}
+
+@media (max-width: 900px) {
+  /* Dashboard */
+  .dashboard-container { padding: 16px !important; }
+  .projekt-grid { grid-template-columns: 1fr !important; }
+  .app-header { padding: 10px 16px !important; overflow-x: auto; flex-wrap: nowrap !important; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+  .app-header::-webkit-scrollbar { display: none; }
+  .app-header span:last-child { display: none; }
+
+  /* Baum: ganze Zeilen als Touch-Target, 36px Buttons */
+  .baum-zeile { min-height: 44px; }
+
+  /* Baum-Toolbar (⊕ Alles / ⊖ Reduzieren): Touch-Target ≥ 34px */
+  .baum-toolbar button { min-height: 34px; padding: 6px 10px !important; font-size: 14px !important; }
+
+  /* Detail-Panel-Tabs auf schmalen Screens horizontal scrollbar */
+  .detail-tabs { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .detail-tabs::-webkit-scrollbar { display: none; }
+  .detail-tabs > div { min-height: 40px; display: flex; align-items: center; }
+
+  /* Bedienelemente im Detail-Panel: 36px Touch-Target statt 26px */
+  .mobile-panel button { min-height: 34px; padding: 8px 12px; font-size: 13px; }
+  .mobile-panel textarea { font-size: 14px !important; }
+
+  /* React Flow Controls: mind. 36px Touch-Target */
+  .react-flow__controls-button {
+    width: 36px !important;
+    height: 36px !important;
+    padding: 8px !important;
+  }
+  .react-flow__controls-button svg { max-width: 16px !important; max-height: 16px !important; }
+
+  /* "＋ Kind-Objekt" am Canvas-Knoten: größer antippbar */
+  .objekt-add-child {
+    width: 30px !important;
+    height: 30px !important;
+    bottom: -13px !important;
+    right: -13px !important;
+    font-size: 16px !important;
+  }
+
+  /* Aufklapp-Button (▶/▼) am Canvas-Knoten: gleiches 30px Touch-Target */
+  .objekt-toggle {
+    width: 30px !important;
+    height: 30px !important;
+    top: -13px !important;
+    right: -13px !important;
+    font-size: 13px !important;
+  }
+
+  /* Schwebende Canvas-Toolbar: Touch-Target und Position auf kleinen Screens */
+  .canvas-toolbar-btn { min-height: 34px; font-size: 13px !important; }
+
+  /* MiniMap nimmt auf kleinen Screens zu viel Platz weg */
+  .react-flow__minimap { display: none; }
+
+  .fehler-banner { bottom: 56px !important; right: 12px; }
+}

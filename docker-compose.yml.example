@@ -1,0 +1,144 @@
+# Julyve AI Studio — Docker Compose (für GitHub / Self-Hosting)
+#
+# Quick Start:
+#   1. cp .env.example .env  →  Werte ausfüllen
+#   2. cp llm_config.yaml.example llm_config.yaml  →  LLM-Provider eintragen
+#   3. docker compose up -d
+#   4. http://localhost:8080
+#
+# Der Sidecar (Hermes Agent) ist vorkonfiguriert dabei — er gibt dem AI Studio
+# A2A-Agent-Mesh und Chat-Tool-Ausführung (web_search, git, terminal).
+# Du brauchst nur einen LLM-API-Key (OpenAI, Anthropic, Ollama, etc.).
+
+version: "3.8"
+
+services:
+  # === AI Studio Backend + Frontend ===
+  aistudio:
+    build:
+      context: ./test/app
+      dockerfile: Dockerfile
+    ports:
+      - "8080:8080"
+    environment:
+      - DATABASE_URL=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      - REDIS_URL=redis://redis-queue:6379
+      - KI_CACHE_REDIS_URL=redis://redis-cache:6379
+      - JWT_SECRET=${JWT_SECRET}
+      - KI_LLM_CONFIG=/app/llm_config.yaml
+      # Sidecar (A2A + Tools)
+      - A2A_SIDECAR_ENABLED=true
+      - A2A_SIDECAR_URL=http://sidecar:9903
+      - A2A_SIDECAR_TOKEN=${A2A_SIDECAR_TOKEN:-julyve-a2a-token}
+    volumes:
+      - ./llm_config.yaml:/app/llm_config.yaml:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis-cache:
+        condition: service_started
+      redis-queue:
+        condition: service_started
+      sidecar:
+        condition: service_started
+    networks:
+      - julyve-net
+    restart: unless-stopped
+
+  # === Sidecar (Hermes Agent) ===
+  # 
+  # Gibt dem AI Studio:
+  #   - A2A Agent-to-Agent Kommunikation
+  #   - Chat-Tool-Ausführung (web_search, git, terminal, browser)
+  #   - LLM-Proxying
+  #
+  # Der Sidecar braucht seinen eigenen LLM-API-Key (separat vom AI Studio).
+  # Standard: Ollama (lokal, kostenlos) — oder OpenAI/Anthropic.
+  #
+  # Hermes Agent Doku: https://hermes-agent.nousresearch.com/docs
+  sidecar:
+    image: nousresearch/hermes-agent:latest
+    ports:
+      - "9903:9903"
+    environment:
+      - A2A_PORT=9903
+      - A2A_HOST=0.0.0.0
+      - A2A_BEARER_TOKEN=${A2A_SIDECAR_TOKEN:-julyve-a2a-token}
+      - A2A_ALLOW_ALL_USERS=true
+      # LLM für den Sidecar (trage deinen Key ein)
+      - OLLAMA_API_KEY=${SIDECAR_LLM_KEY:-ollama}
+      - OLLAMA_BASE_URL=${SIDECAR_LLM_URL:-http://host.docker.internal:11434/v1}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - julyve-net
+    restart: unless-stopped
+
+  # === PostgreSQL ===
+  # Hostet AI Studio DB + optional gBrain (siehe unten)
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - POSTGRES_DB=${POSTGRES_DB}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - julyve-net
+    restart: unless-stopped
+
+  # === Redis Cache (LRU) ===
+  redis-cache:
+    image: redis:7-alpine
+    command: redis-server --maxmemory 256mb --maxmemory-policy allkeys-lru
+    networks:
+      - julyve-net
+    restart: unless-stopped
+
+  # === Redis Queue (Persistent) ===
+  redis-queue:
+    image: redis:7-alpine
+    command: redis-server --appendonly yes --no-eviction
+    volumes:
+      - redisqueue:/data
+    networks:
+      - julyve-net
+    restart: unless-stopped
+
+  # === OPTIONAL: gBrain Knowledge Store ===
+  #
+  # gBrain gibt dem Chat ein "gbrain"-Tool: Knowledge-Store-Suche
+  # (Postgres + pgvector). Teilt sich die PostgreSQL-Instanz.
+  #
+  # Ohne gBrain: Chat funktioniert normal, nur ohne Knowledge-Store-Suche.
+  # Mit gBrain: Chat kann auf gespeichertes Wissen zugreifen.
+  #
+  # gbrain:
+  #   image: juliandodenhoff/gbrain-mcp:latest
+  #   ports:
+  #     - "3131:3131"
+  #   environment:
+  #     - DATABASE_URL=postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+  #     - GBRAIN_SCHEMA=gbrain
+  #   depends_on:
+  #     postgres:
+  #       condition: service_healthy
+  #   networks:
+  #     - julyve-net
+  #   restart: unless-stopped
+
+volumes:
+  pgdata:
+  redisqueue:
+
+networks:
+  julyve-net:
+    driver: bridge

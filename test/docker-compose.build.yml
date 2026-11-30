@@ -1,0 +1,42 @@
+# KI-Entwicklung TEST — Build-Override (für setup-and-push)
+# KEIN name:-Key: Der Projekt-Name kommt aus docker-compose.yml (wichtig für
+# Volume-Präfixe — build.yml ist sonst nur ein Override, siehe t_7665ef20).
+
+services:
+  aistudio-test:
+    build:
+      context: ./app
+      dockerfile: Dockerfile
+    image: juliandodenhoff/aistudio-test:latest
+    container_name: aistudio-test
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8081:80"
+    volumes:
+      - aistudio-test-data:/app/data
+      # Zentrale LLM-Konfiguration (t_7665ef20): s. docker-compose.yml.
+      - ./llm_config.yaml:/app/llm_config.yaml:ro
+      # Dateien AUSSERHALB des Build-Contexts (./app) — nur noch Compose-Files.
+      # Toter Konzept-Mount (v003) entfernt: kein Code liest /Konzept.md.
+      - ./docker-compose.yml:/docker-compose.yml:ro
+      - ./docker-compose.build.yml:/docker-compose.build.yml:ro
+      # Templates (§17): JSON-Pattern am Repo-Root — templates_dir() findet sie
+      # im Container als /app/../templates = /templates.
+      - ./templates:/templates:ro
+    env_file:
+      - .env
+    environment:
+      - TZ=Europe/Berlin
+      # LLM-Routing kommt aus llm_config.yaml (gemountet). ENV-Overrides (KI_LLM_*)
+      # bleiben möglich und schlagen die yaml.
+    networks:
+      - shared-ai-net
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+networks:
+  shared-ai-net:
+    external: true
+
+volumes:
+  aistudio-test-data:

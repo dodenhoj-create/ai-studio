@@ -18,7 +18,7 @@ Julyve transformiert Enterprise Architecture Management (EAM) von einer passiven
                      │ stellt Laufzeit, Netzwerk & Guardrails bereit        │ 4. Auto-Deploy
                      ▼                                                      │ (Hermes A2A)
 ┌───────────────────────────────────────────────────────────────────────────┴────────────────┐
-│ EBENE 1: EAM INVENTORY & GOVERNANCE LAYER (12 LeanIX-paritätische Typen)                   │
+│ EBENE 1: EAM INVENTORY & GOVERNANCE LAYER (12 kanonische EA-Standard-Typen)                   │
 │  • Objective | ITArchitecture | BusinessCapability | Process | UserGroup | Project         │
 │  • Application | Interface | DataObject | ITComponent | Provider | TechnicalStack          │
 │  • Verbindliches 4-Säulen-Ownership (Business, Data, IT & AI Owner)                        │
@@ -38,7 +38,7 @@ Der **Closed Loop** arbeitet vollständig deterministisch: Architektur-Board-Bes
 
 Julyve ist **kein** LeanIX-Klon mit KI-Buzzword-Attachment, sondern eine Zweikern-Plattform:
 
-- **EAM-System-of-Record mit 100 % SAP-LeanIX-Funktionsparität** (Detail siehe `02_ui_konzept.md`): Inventory, Dashboards, 28+ Reports, 28+ Diagramme, Governance-Tools. Ein Kunde, der von LeanIX migriert, verliert am ersten Tag nichts — die Informationsarchitektur, Filter-Facetten, Quality Seals und Tastaturkürzel verhalten sich exakt wie gewohnt.
+- **EAM-System-of-Record mit vollständiger EA-Funktionalität** (Detail siehe `02_ui_konzept.md`): Inventory, Dashboards, 28+ Reports, 28+ Diagramme, Governance-Tools. 1-Klick-Datenimport aus bestehenden EA-Tools (z. B. LeanIX) via offizieller API — ein Kunde, der migriert, verliert keine Daten.
 - **KI-Software-Factory mit deterministischer Verifikation** (Detail siehe `03_ki_entwicklung.md`): Aus getroffenen Architekturentscheidungen heraus entwirft die Plattform neue Anwendungen, verifiziert die Geschäftslogik mathematisch über $2^n$-Entscheidungstabellen (0 LLM-Tokens), testet und deployt in die Zielumgebung.
 
 Die Multi-Tenant-Architektur (`04_multi_tenant.md`) macht daraus eine **verkaufbare SaaS-Plattform**: Schema-pro-Tenant-Isolation, API-Keys für IDE-Integration (Cursor, VS Code, Claude Code) und ein zweistufiges RBAC-Modell, das Enterprise-Governance (Segregation of Duties nach IDW PS 330) nicht den vereinfachten Self-Service-UX-Zielen opfert.
@@ -92,7 +92,7 @@ Rolle `security_compliance_officer` — existiert nur im **zweistufigen RBAC** (
 |---|---|
 | Was und für wen (Vision, Journeys) | 00_zielbild.md ← Sie sind hier |
 | Datenkern (23 Typen, RLS, Ownership) | 01_eam_datenmodell.md |
-| Bedienung (LeanIX-Parität, Search, Diff-Approval) | 02_ui_konzept.md |
+| Bedienung (EA-Standard-UI, Search, Diff-Approval) | 02_ui_konzept.md |
 | KI-Fabrik (Gateway, MCP, Zero-Trust-Gate) | 03_ki_entwicklung.md |
 | Mandantentrennung und Plattformbetrieb | 04_multi_tenant.md |
 | Monetarisierung (Tiers, Credits, BYOK) | 05_bezahllmodell.md |

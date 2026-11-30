@@ -1,0 +1,91 @@
+{
+  "container": "aistudio-test",
+  "base": "http://localhost:8081",
+  "zeitstempel": "2026-11-07T21:59:10",
+  "request": "tools/list (7 Tools)",
+  "memory": {
+    "base_rss_mib": 179.2,
+    "sse_connections": 200,
+    "sse_rss_mib": 185.2,
+    "sse_per_conn_kib": 30.7,
+    "http_requests": 1000,
+    "http_rss_settle_mib": 186.4,
+    "http_dauerhaft_mib_ueber_basis": 7.2,
+    "http_per_conn_kib": 36.9,
+    "faktor_sse_vs_http": 0.8
+  },
+  "latency": {
+    "http_1_conn": {
+      "n": 20,
+      "mean_ms": 3.39,
+      "p50_ms": 3.37,
+      "p95_ms": 3.79,
+      "p99_ms": 3.79,
+      "max_ms": 3.79
+    },
+    "sse_1_conn": {
+      "n": 20,
+      "mean_ms": 104.79,
+      "p50_ms": 2.87,
+      "p95_ms": 2043.53,
+      "p99_ms": 2043.53,
+      "max_ms": 2043.53,
+      "errors": 0
+    },
+    "faktor_p50_http_vs_sse_1_conn": 0.9,
+    "http_10_conn": {
+      "n": 200,
+      "mean_ms": 7.64,
+      "p50_ms": 7.51,
+      "p95_ms": 11.73,
+      "p99_ms": 13.02,
+      "max_ms": 13.19
+    },
+    "sse_10_conn": {
+      "n": 200,
+      "mean_ms": 109.56,
+      "p50_ms": 8.41,
+      "p95_ms": 2027.03,
+      "p99_ms": 2037.08,
+      "max_ms": 2037.12,
+      "errors": 0
+    },
+    "faktor_p50_http_vs_sse_10_conn": 1.1,
+    "http_50_conn": {
+      "n": 1000,
+      "mean_ms": 34.85,
+      "p50_ms": 32.98,
+      "p95_ms": 64.13,
+      "p99_ms": 80.32,
+      "max_ms": 100.71
+    },
+    "sse_50_conn": {
+      "n": 1000,
+      "mean_ms": 137.78,
+      "p50_ms": 34.8,
+      "p95_ms": 2022.97,
+      "p99_ms": 2085.79,
+      "max_ms": 2120.6,
+      "errors": 0
+    },
+    "faktor_p50_http_vs_sse_50_conn": 1.1,
+    "http_100_conn": {
+      "n": 2000,
+      "mean_ms": 81.57,
+      "p50_ms": 75.41,
+      "p95_ms": 154.16,
+      "p99_ms": 191.14,
+      "max_ms": 263.35
+    },
+    "sse_100_conn": {
+      "n": 2000,
+      "mean_ms": 173.4,
+      "p50_ms": 68.45,
+      "p95_ms": 2027.34,
+      "p99_ms": 2187.46,
+      "max_ms": 2223.48,
+      "errors": 0
+    },
+    "faktor_p50_http_vs_sse_100_conn": 0.9
+  }
+}

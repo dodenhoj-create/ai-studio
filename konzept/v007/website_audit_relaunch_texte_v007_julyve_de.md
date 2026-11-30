@@ -1,6 +1,6 @@
 # Live-Audit & Neue Website-Texte für `https://julyve.de` (Stand v007 — 12.11.2026)
 
-Dieses Dokument enthält im **Teil 1** die Ergebnisse der heutigen Live-Prüfung von `https://julyve.de` (inklusive drei dringender rechtlicher/inhaltlicher Sofort-Korrekturen) und im **Teil 2** die schlüsselfertigen Text-Vorlagen, um die neue Positionierung (**EAM mit 100 % SAP-LeanIX-Parität + KI-Software-Factory im `Julyve AI Studio` unter `https://aistudio.julyve.de`**) konsistent auf deiner Website abzubilden.
+Dieses Dokument enthält im **Teil 1** die Ergebnisse der heutigen Live-Prüfung von `https://julyve.de` (inklusive drei dringender rechtlicher/inhaltlicher Sofort-Korrekturen) und im **Teil 2** die schlüsselfertigen Text-Vorlagen, um die neue Positionierung (**EA-Inventory mit Datenimport aus bestehenden EA-Tools + KI-Software-Factory im `Julyve AI Studio` unter `https://aistudio.julyve.de`**) konsistent auf deiner Website abzubilden.
 
 ---
 
@@ -33,7 +33,7 @@ Bei der heutigen Prüfung deiner live geschalteten Unterseiten (`/preise`, `/met
 
 ### 4. 🔄 Umstellung auf `https://aistudio.julyve.de` & Integration der EAM-Säule
 * Im Footer aller Seiten steht unter „Kontakt“ aktuell noch `ki-entwicklung.julyve.de`. Ersetze diesen Link durch **`aistudio.julyve.de`**.
-* Inhaltlich beschreiben `/preise`, `/methodik` und `/use-cases` bisher nur die reine Code-Generierung („1 Projekt / 5 Projekte“). Die enorme Aufwertung durch **v006/v007** (3-Ebenen-Plattform: **EAM-Inventory mit 100 % SAP-LeanIX-Parität, 28+ Reports, EU-AI-Act-Compliance, 4-Säulen-Ownership** + **KI-Software-Factory im AI Studio**) sollte jetzt auf der Startseite, unter `/leistungen` und auf `/preise` sichtbar werden.
+* Inhaltlich beschreiben `/preise`, `/methodik` und `/use-cases` bisher nur die reine Code-Generierung („1 Projekt / 5 Projekte“). Die enorme Aufwertung durch **v006/v007** (3-Ebenen-Plattform: **EA-Inventory mit 28+ Reports, EU-AI-Act-Compliance, 4-Säulen-Ownership** + **KI-Software-Factory im AI Studio**) sollte jetzt auf der Startseite, unter `/leistungen` und auf `/preise` sichtbar werden.
 
 ---
 
@@ -44,7 +44,7 @@ Bei der heutigen Prüfung deiner live geschalteten Unterseiten (`/preise`, `/met
 #### Hero Section (Schwarz)
 * **Badge (oberhalb der Headline):** `JULYVE AI STUDIO · EAM & KI-SOFTWARE-FACTORY`
 * **Headline:** **Softwareentwicklung wird Architektur.**
-* **Subline:** Die erste Plattform, die **Enterprise Architecture Management (100 % SAP-LeanIX-Parität)** und **deterministische KI-Softwareentwicklung** in einem einzigen Graphen vereint. Steuere IT-Landschaften, Geschäftsregeln und Legacy-Migrationen von der Strategie bis zum laufenden Container — 100 % DSGVO-souverän in der EU.
+* **Subline:** Die erste Plattform, die **Enterprise Architecture Management** und **deterministische KI-Softwareentwicklung** in einem einzigen Graphen vereint. Steuere IT-Landschaften, Geschäftsregeln und Legacy-Migrationen von der Strategie bis zum laufenden Container — 100 % DSGVO-souverän in der EU.
 * **Primary CTA:** `AI Studio öffnen` → `https://aistudio.julyve.de`
 * **Secondary CTA:** `Preise & Pläne ansehen >` → `/preise`
 
@@ -69,7 +69,7 @@ Bei der heutigen Prüfung deiner live geschalteten Unterseiten (`/preise`, `/met
 * **Subline:** Eine Plattform, drei verbundene Ebenen — vom Enterprise-Architektur-Portfolio bis zum produktiven Container.
 
 1. **Säule 1: Enterprise Architecture Management & Compliance (Ebene 1)**
-   * **100 % SAP-LeanIX-Funktionsparität:** 12 kanonische EAM-Typen (`Objective`, `Application`, `Interface`, `DataObject`, `ITComponent`, `BusinessCapability`, `Process`, `TechnicalStack` u. a.), 28+ ECharts-Reports und 5 interaktive Diagramm-Modi.
+   * **Vollständiges EA-Inventory:** 12 kanonische EAM-Typen (`Objective`, `Application`, `Interface`, `DataObject`, `ITComponent`, `BusinessCapability`, `Process`, `TechnicalStack` u. a.), 28+ ECharts-Reports und 5 interaktive Diagramm-Modi. 1-Klick-Datenimport aus bestehenden EA-Tools (z. B. LeanIX) via offizieller API.
    * **4-Säulen-Ownership & Quality Seal Gate:** Eindeutige Verantwortlichkeit durch Business Owner, Data Owner, IT Owner und AI Owner mit integriertem Sign-Off-Workflow.
    * **EU AI Act, DSGVO (Art. 30 VVT) & KRITIS:** Integrierter 1-Klick-Triage-Wizard für KI-Systeme, FRIA-Readiness-Matrix, CycloneDX-SBOM-Explorer und prüfsichere GRC-Exporte.
 2. **Säule 2: KI-gestützte Top-Down-Entwicklung & Reverse Engineering (Ebene 2)**

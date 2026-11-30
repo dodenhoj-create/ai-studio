@@ -15,7 +15,7 @@
 
 1. **Kapitel 00 — Zielbild, Vision & Strategieprinzipien (Kanban First & Rust First)**
 2. **Kapitel 01 — Kanonisches 3-Ebenen-Datenmodell (24 Typen), RLS & 4-Säulen-Ownership**
-3. **Kapitel 02 — UI-Konzept: 100 % SAP-LeanIX-Parität, Global Search & Split-Screen-Bridge**
+3. **Kapitel 02 — UI-Konzept: EA-Inventory, Global Search & Split-Screen-Bridge**
 4. **Kapitel 03 — KI-Software-Factory (Ebene 2), Deterministischer $2^n$-ET-Validator, Sovereign AI Gateway & MCP**
 5. **Kapitel 04 — Multi-Tenant-Architektur (Schema-pro-Tenant), Zweistufiges RBAC & API-Keys**
 6. **Kapitel 05 — Bezahlmodell, Free-Viewer-Hebel, Micro-Cent-Credit-Ledger & BYOK**
@@ -42,7 +42,7 @@
                      │ stellt Laufzeit, Netzwerk & Guardrails bereit        │ 4. Auto-Deploy
                      ▼                                                      │ (Kanban + A2A)
 ┌───────────────────────────────────────────────────────────────────────────┴────────────────┐
-│ EBENE 1: EAM INVENTORY & GOVERNANCE LAYER (12 SAP-LeanIX-paritätische Typen)               │
+│ EBENE 1: EAM INVENTORY & GOVERNANCE LAYER (12 kanonische EA-Standard-Typen)                 │
 │  • Objective | ITArchitecture | BusinessCapability | Process | UserGroup | Project         │
 │  • Application | Interface | DataObject | ITComponent | Provider | TechnicalStack          │
 │  • Verbindliches 4-Säulen-Ownership (Business, Data, IT & AI Owner) + Quality Seal Gate    │
@@ -165,7 +165,7 @@ Der Trigger `trg_validate_owners_before_seal_approval` verhindert das Setzen von
 
 ---
 
-## Kapitel 02: UI-Konzept — 100 % SAP-LeanIX-Parität, Global Search & Split-Screen-Bridge
+## Kapitel 02: UI-Konzept — EA-Inventory, Global Search & Split-Screen-Bridge
 
 ### 2.1 Globale Top-Navigationsleiste (`https://aistudio.julyve.de`)
 
@@ -185,7 +185,7 @@ Der Trigger `trg_validate_owners_before_seal_approval` verhindert das Setzen von
 
 1. **`Dashboards` (`/w/{slug}/dashboards`):** 12-Spalten-Bento-Grid mit Apache ECharts 5.5, 5 vordefinierten Cockpits (*AHD Executive*, *GEHE Application & Dataflow*, *CIO FinOps & RunEnv*, *EU AI Act & GRC Compliance*, *Architecture Board & AI Delivery*) und Actionable Empty States (Details in Kapitel 08).
 2. **`Inventory` (`/w/{slug}/inventory`):** Hochperformante **AG Grid v32** Tabelle mit Server-Side Row Model, Live-Facetten-Sidebar (inkl. Layer-Switch L0 / L1 / L2), 4-Owner-Spalte, `Set Your Role`-Popover, `Data Quality Insights`-Drawer und direkter Brücke `🔗 L2-App / ➕ Init KI-Spec`.
-3. **`Reports` (`/w/{slug}/reports`):** Alle **28+ LeanIX-paritätischen Enterprise-Reports** auf Basis von Apache ECharts 5.5 (TIME-Portfolio, Capability Maps, Technology Radar, Interface Circle Map, TCO, Lifecycle & Obsolescence).
+3. **`Reports` (`/w/{slug}/reports`):** **28+ EA-Standard-Reports** auf Basis von Apache ECharts 5.5 (TIME-Portfolio, Capability Maps, Technology Radar, Interface Circle Map, TCO, Lifecycle & Obsolescence).
 4. **`Diagrams` (`/w/{slug}/diagrams`):** 5 Diagramm-Modi (*Data Flow*, *Free Draw*, *Lucidchart Integration*, *HLD*, *HLD Phoenix As-Is/To-Be*) über `<JulyveUnifiedCanvas />` (AntV G6 v5 WebGL für große Graphen mit $>10.000$ Knoten; React Flow v12 für interaktive HLD- und TOGAF-Bäume).
 5. **`⚡ AI Studio & Board` (`/w/{slug}/studio` & `/board`):** Architecture Board, Kanban-Orchestrator, Split-Screen-Bridge (links EAM-Guardrails aus Ebene 1, rechts TOGAF-Entwicklungsbaum aus Ebene 2), $2^n$-Entscheidungstabellen-Editor, 9-Phasen-Reverse-Engineering-Wizard und Pipeline-Monitor.
 6. **`More ▾`:** *To-Dos & Action Items*, *Surveys*, *Presentations*, *Architecture Decisions (ADR)*, *SBOM Explorer (CycloneDX)*, *Reference Catalog*, *Portals*, *Projekt-Forum (`#forum`)* sowie *Extension Hub & MCP Registry*.

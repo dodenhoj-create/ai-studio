@@ -241,7 +241,7 @@ Da laut `02_ui_konzept.md` bereits Top-Level-Entscheidungen getroffen wurden, gi
 5.  **Layout-Persistenz:** Widget-Reihenfolge nach Drag-&-Drop in `localStorage` (Sofort-Fix) und via `PUT /api/eam/dashboards/{key}/layout` in PostgreSQL speichern.
 
 ### Phase 2: Echte ECharts-Visualisierung & 12-Spalten-Bento-Grid (Sprint 2 — 2 Wochen)
-*Ziel: Visuelle LeanIX-Parität und Einbettung der bestehenden `eam_reports.py`-Endpunkte.*
+*Ziel: Visuelle EA-Standard-Dashboards und Einbettung der bestehenden `eam_reports.py`-Endpunkte.*
 
 1.  **ECharts-Integration in `Dashboards.tsx`:** Ersetzen der manuellen CSS-Balken durch wiederverwendbare Komponenten (`<DonutWidget />`, `<StackedBarWidget />`, `<HeatmapWidget />`, `<FunnelWidget />`).
 2.  **Report-als-Widget-Brücke:** Einbindung der bereits im Backend vorhandenen 28+ Reports (`app-landscape`, `app-portfolio-time`, `bc-map`, `itc-tech-radar`) als konfigurierbare Dashboard-Widgets.

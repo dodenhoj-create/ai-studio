@@ -102,7 +102,7 @@ Router-Prefix `/api/eam` (eam.py:47) stimmt. Aber zwei der 4 im Draft genannten 
 
 **Weiterhin Re-Use (nicht neu):** `PATCH /api/eam/nodes/{id}` (nur für Metadaten ohne Graph, wie Name/Desc via Inventory), `POST /api/eam/edges` (für EAM-Level-Links `relProcessTo*`), `GET /api/eam/search`, `GET /api/eam/inventory`.
 
-**Edge-Types:** `relProcessToApplication`, `relProcessToITComponent` (und später `relProcessToProcess`) existieren heute **nicht** in der Edge-Validierung. Nachzuliefern: Eintrag in die Edge-Gültigkeits-Matrix (Live-Code: `RaiseError → 400` via DB-Trigger, eam.py:2445) **und** Entscheidung der Kanon-Richtung — LeanIX-Kanon wäre `relApplicationToProcess` (App besitzt Prozess); Empfehlung: **der bestehenden LeanIX-Parität folgen** (`relApplicationToProcess`, Richtung Application → Process), damit der 1-Klick-LeanIX-Importer (Business-Tier) kantenkompatibel bleibt. Wenn die bestehende AHB-Matrix (73 Live-Kanten) bereits eine Prozesskante hat, diese Richtung übernehmen; sonst Kanon neu deklarieren und im Master-Spec-Delta (A.3) festhalten.
+**Edge-Types:** `relProcessToApplication`, `relProcessToITComponent` (und später `relProcessToProcess`) existieren heute **nicht** in der Edge-Validierung. Nachzuliefern: Eintrag in die Edge-Gültigkeits-Matrix (Live-Code: `RaiseError → 400` via DB-Trigger, eam.py:2445) **und** Entscheidung der Kanon-Richtung — LeanIX-Kanon wäre `relApplicationToProcess` (App besitzt Prozess); Empfehlung: **dem EA-Standard-Kanon folgen** (`relApplicationToProcess`, Richtung Application → Process), damit der 1-Klick-LeanIX-Importer (Business-Tier) kantenkompatibel bleibt. Wenn die bestehende AHB-Matrix (73 Live-Kanten) bereits eine Prozesskante hat, diese Richtung übernehmen; sonst Kanon neu deklarieren und im Master-Spec-Delta (A.3) festhalten.
 
 ### (6) Fehlt etwas im Phasen-Plan? — **JA (Original-Phasen-Plan ist in der Quelle nicht vorhanden; validierte Fassung ergänzt)**
 
@@ -122,7 +122,7 @@ Der Draft bricht vor dem Phasen-Plan ab. Die validierte Fassung (Kapitel 6) erg�
 
 | # | Frage | Empfehlung | Kern-Begründung |
 |---|---|---|---|
-| 1 | JSONB-Graph vs. Sub-Nodes | **JSONB-Graph** ✅ | 24-Typen-Kanon & LeanIX-Parität (keine BPMN-Elemente als Fact Sheets); RLS/Revision/Envelope erben sich; Kontingente: 1 Node statt 20 pro Prozess; atomare RFC-6902-Historie |
+| 1 | JSONB-Graph vs. Sub-Nodes | **JSONB-Graph** ✅ | 24-Typen-Kanon & EA-Standard-Kanon (keine BPMN-Elemente als Fact Sheets); RLS/Revision/Envelope erben sich; Kontingente: 1 Node statt 20 pro Prozess; atomare RFC-6902-Historie |
 | 2 | Eigener Nav-Button vs. Landscape-Integration | **Eigener Button** ✅ (Position: nach Inventory) | Editor ≠ View; Tiefe Integration (Inventory, Search, Facetten) entsteht automatisch als L1-Node; Demo-/Differenzierungswert |
 | 3 | `node_type='Process'` (bestehend) vs. neuer Typ | **Bestehender Typ** ✅ | Bereits in Layer-Whitelist & Klasse B verankert; kein Constraint-Umbau; 0 Bestandsinstanzen; Disambiguierung zur L2-`prozess` über Layer-Badge |
 | 4 | Token-Simulation in Phase 1? | **Nein → Phase 4** ✅ | MVP-Wert = Modellieren & Verknüpfen; Simulation braucht ein validiertes Graph-Modell; keine E2E-Journey für Phase 1 nötig |
@@ -270,7 +270,7 @@ Integration eines visuellen Prozess-Editors in AI Studio, basierend auf **React 
 
 - Ein Prozess = 1 Node (`node_type=Process`); Elemente + Sequence Flows = JSONB (`properties.process_graph`).
 - EAM-Verknüpfungen (Prozess ↔ Application/IT-Component/Subprozess) = echte `architecture_edges`.
-- BPMN-Elemente werden bewusst **nicht** als `architecture_nodes` modelliert: (a) Kanon der 24 Typen & LeanIX-Parität, (b) Kontingente (1 statt ~20 Nodes/Prozess), (c) Inventar-/Search-Nicht-Pollution, (d) atomare Revision & Verschlüsselung erben sich.
+- BPMN-Elemente werden bewusst **nicht** als `architecture_nodes` modelliert: (a) Kanon der 24 Typen & EA-Standard-Kanon, (b) Kontingente (1 statt ~20 Nodes/Prozess), (c) Inventar-/Search-Nicht-Pollution, (d) atomare Revision & Verschlüsselung erben sich.
 - Nachteil akzeptiert: keine SQL-Navigation in `process_graph` (Envelop-verschlüsselt, siehe R3); Graph-Abfragen im App-Layer.
 
 ### 3.4 Process-Graph JSONB-Struktur

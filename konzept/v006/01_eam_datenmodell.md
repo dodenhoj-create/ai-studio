@@ -14,10 +14,10 @@
 ### 1.1 Die 23 kanonischen Typen
 
 - **EBENE 0 — INFRASTRUCTURE & FINOPS LAYER (1 Typ):** `RunEnvironment` — Azure, AWS, GCP, On-Premises (OEDIV), Local Docker.
-- **EBENE 1 — EAM INVENTORY & GOVERNANCE LAYER (12 Typen, 100 % AHD-LeanIX-paritätisch):** `Objective`, `ITArchitecture`, `BusinessCapability`, `Process`, `UserGroup`, `Project`, `Application`, `Interface`, `DataObject`, `ITComponent`, `Provider`, `TechnicalStack` (UI-Alias: *Tech Category*).
+- **EBENE 1 — EAM INVENTORY & GOVERNANCE LAYER (12 kanonische EA-Standard-Typen):** `Objective`, `ITArchitecture`, `BusinessCapability`, `Process`, `UserGroup`, `Project`, `Application`, `Interface`, `DataObject`, `ITComponent`, `Provider`, `TechnicalStack` (UI-Alias: *Tech Category*).
 - **EBENE 2 — TOGAF KI-ENTWICKLUNGS- & TRANSFORMATIONS-LAYER (10 Typen):** `idee`, `attribut`, `konzept`, `design`, `prozess` *(Micro-Workflow)*, `entscheidungstabelle`, `datenmodell`, `modul`, `code`, `test`.
 
-Der 23. Typ **`Objective`** (12. EAM-Typ) wurde aus der Live-Analyse der AHD-Sandbox ergänzt (z. B. *„Cloud-First 2027"*, *„Ablösung Legacy-WWS"*), um 100 %ige Parität mit dem AHD-Inventory zu garantieren. Mapping zu LeanIX: `Tech Category` → `TechnicalStack`, `IT-Architecture` → `ITArchitecture`.
+Der 23. Typ **`Objective`** (12. EAM-Typ) wurde aus der Live-Analyse der AHD-Sandbox ergänzt (z. B. *„Cloud-First 2027"*, *„Ablösung Legacy-WWS"*), um vollständige Abdeckung des AHD-Inventars zu garantieren. Mapping zu LeanIX: `Tech Category` → `TechnicalStack`, `IT-Architecture` → `ITArchitecture`.
 
 ```sql
 -- Layer-Type-Consistency als DB-Constraint:
@@ -38,7 +38,7 @@ ALTER TABLE architecture_nodes ADD CONSTRAINT chk_layer_type_consistency CHECK (
 
 Sowohl Business-Capability-Hierarchien (`L1.L2.L3.L4`), Applikations-Hierarchien als auch der 10-stufige TOGAF-Objektbaum in Ebene 2 nutzen die PostgreSQL-Extension `ltree` (`hierarchy_path`). Ein Abruf des gesamten Teilbaums einer `idee` (inkl. 150 Kind-Objekten) erfolgt über `WHERE hierarchy_path <@ 'root.ws_ahd.idee_uuid'` mit GiST-Index in **< 1,5 ms** ohne rekursive CTE.
 
-### 1.3 Vollständige LeanIX-Feldparität
+### 1.3 Vollständige EA-Feldabdeckung
 
 Vollständige Unterstützung aller AHD/GEHE-Produktionsfelder inkl.:
 

@@ -1,0 +1,16 @@
+[build-system]
+requires = ["maturin>=1.5,<2"]
+build-backend = "maturin"
+
+[project]
+name = "julyve_pii"
+version = "1.1.0"
+description = "Reversibler PII-Pseudonymisierer (Scrub/Rehydrate) — Sovereign AI Gateway, KI-Entwicklung App"
+requires-python = ">=3.9"
+
+[tool.maturin]
+# Python-Extension-Feature beim Build aktivieren
+features = ["pyo3"]
+module-name = "julyve_pii"
+# abi3: ein Wheel für alle Python >= 3.9 (Container hat 3.11)
+abi3 = true
