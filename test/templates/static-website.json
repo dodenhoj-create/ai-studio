@@ -1,0 +1,263 @@
+{
+  "id": "static-website",
+  "name": "Static Website",
+  "version": 2,
+  "beschreibung": "Statische Website (HTML/CSS/JS) hinter nginx, inkl. Design-Objekt, nginx-Konfiguration und Docker-Compose. Startpunkt fuer Landingpages, Dokumentationen und Praesentationsseiten ohne Backend.",
+  "typen": [
+    "idee",
+    "konzept",
+    "design",
+    "prozess",
+    "entscheidungstabelle",
+    "datenmodell",
+    "modul",
+    "code",
+    "test",
+    "attribut"
+  ],
+  "baum": {
+    "type": "idee",
+    "title": "Statische Website ({{projekt}})",
+    "beschreibung": "Statische Auslieferung ohne Anwendungsserver: nginx serviert den Build-Ordner. Keine Datenbank, kein State. Inhalte werden als Markdown/HTML gepflegt und beim Build erzeugt.",
+    "data": {
+      "herkunft": "template",
+      "loesung": "nginx + Docker"
+    },
+    "kinder": [
+      {
+        "type": "konzept",
+        "title": "Website-Konzept ({{projekt}})",
+        "beschreibung": "Statisches Hosting ohne Backend. Inhalte werden als HTML/CSS/JS ausgeliefert, Assets mit langem Cache-Header.",
+        "data": {
+          "herkunft": "template",
+          "sprache": "html"
+        },
+        "kinder": [
+          {
+            "type": "entscheidungstabelle",
+            "title": "Routing-Regeln",
+            "beschreibung": "nginx-Routing: Datei existiert → ausliefern, Ordner → index.html, sonst → SPA-Fallback auf /index.html.",
+            "data": {
+              "herkunft": "template",
+              "bedingungen": [
+                {
+                  "name": "pfad",
+                  "werte": [
+                    "existiert",
+                    "ordner",
+                    "fehlt"
+                  ]
+                }
+              ],
+              "aktionen": [
+                {
+                  "name": "verhalten",
+                  "werte": [
+                    "ausliefern",
+                    "index.html",
+                    "fallback"
+                  ]
+                }
+              ],
+              "regeln": [
+                {
+                  "id": "R1",
+                  "bedingungen": {
+                    "pfad": "existiert"
+                  },
+                  "aktionen": {
+                    "verhalten": "ausliefern"
+                  }
+                },
+                {
+                  "id": "R2",
+                  "bedingungen": {
+                    "pfad": "ordner"
+                  },
+                  "aktionen": {
+                    "verhalten": "index.html"
+                  }
+                },
+                {
+                  "id": "R3",
+                  "bedingungen": {
+                    "pfad": "fehlt"
+                  },
+                  "aktionen": {
+                    "verhalten": "fallback"
+                  }
+                }
+              ],
+              "else_aktion": {
+                "verhalten": "fallback"
+              }
+            },
+            "kinder": [
+              {
+                "type": "test",
+                "title": "Test Routing",
+                "beschreibung": "Testet die drei Routing-Regeln: Datei, Ordner, Fallback.",
+                "data": {
+                  "herkunft": "template",
+                  "testfaelle": 3
+                }
+              }
+            ]
+          },
+          {
+            "type": "datenmodell",
+            "title": "Inhaltsstruktur (pages, assets)",
+            "beschreibung": "Dateisystem-basierte Inhaltsstruktur: Seiten unter /, Assets unter /assets/. Keine Datenbank.",
+            "data": {
+              "herkunft": "template",
+              "tabelle": "filesystem",
+              "felder": [
+                {
+                  "name": "pfad",
+                  "typ": "text",
+                  "nullable": false
+                },
+                {
+                  "name": "typ",
+                  "typ": "enum",
+                  "werte": [
+                    "html",
+                    "css",
+                    "js",
+                    "asset"
+                  ]
+                },
+                {
+                  "name": "groesse",
+                  "typ": "integer"
+                },
+                {
+                  "name": "geaendert",
+                  "typ": "timestamptz"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "type": "design",
+        "title": "Design {{projekt}}",
+        "beschreibung": "Statische Auslieferung ohne Anwendungsserver: nginx serviert den Build-Ordner. Keine Datenbank, kein State. Inhalte werden als Markdown/HTML gepflegt und beim Build erzeugt.",
+        "data": {
+          "herkunft": "template",
+          "schichten": [
+            "HTML/CSS/JS (statisch)",
+            "nginx (Auslieferung)",
+            "Docker (Container)"
+          ],
+          "entscheidungen": [
+            "Kein Backend, keine Session — reines Datei-Serving",
+            "Assets versioniert unter /assets/, Cache-Header mit langem max-age",
+            "SPA-Fallback (try_files) fuer clientseitiges Routing"
+          ]
+        },
+        "kinder": [
+          {
+            "type": "modul",
+            "title": "Website-Inhalte ({{projekt}})",
+            "beschreibung": "Quellordner der Website: index.html, styles.css, ein JS-Einstiegspunkt und die Inhalte. Wird vor dem Containerstart nach /usr/share/nginx/html kopiert.",
+            "data": {
+              "herkunft": "template",
+              "sprache": "html",
+              "dateien": [
+                "index.html",
+                "styles.css",
+                "app.js"
+              ]
+            },
+            "kinder": [
+              {
+                "type": "code",
+                "title": "index.html",
+                "beschreibung": "Einstiegsseite mit Grundgeruest und Verweis auf styles.css und app.js.",
+                "data": {
+                  "sprache": "html",
+                  "herkunft": "template",
+                  "status": "generiert",
+                  "code": "<!doctype html>\n<html lang=\"de\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n  <title>{{projekt}}</title>\n  <link rel=\"stylesheet\" href=\"/assets/styles.css\">\n</head>\n<body>\n  <header><h1>{{projekt}}</h1></header>\n  <main id=\"inhalt\">\n    <p>Inhalt hier ergaenzen.</p>\n  </main>\n  <script src=\"/assets/app.js\"></script>\n</body>\n</html>\n"
+                }
+              },
+              {
+                "type": "code",
+                "title": "styles.css",
+                "beschreibung": "Minimales, responsives Grundlayout (dunkles Schema, system-ui).",
+                "data": {
+                  "sprache": "css",
+                  "herkunft": "template",
+                  "status": "generiert",
+                  "code": ":root {\n  --bg: #14161a;\n  --fg: #e8eaed;\n  --akzent: #4c8bf5;\n}\n\n* { box-sizing: border-box; }\n\nbody {\n  margin: 0;\n  background: var(--bg);\n  color: var(--fg);\n  font-family: system-ui, sans-serif;\n  line-height: 1.6;\n}\n\nheader { padding: 24px 20px; border-bottom: 1px solid #2a2e35; }\nmain { max-width: 860px; margin: 0 auto; padding: 24px 20px; }\na { color: var(--akzent); }\n"
+                }
+              },
+              {
+                "type": "code",
+                "title": "app.js",
+                "beschreibung": "Kleiner Einstiegspunkt fuer clientseitige Interaktion (Navigation, Formulare).",
+                "data": {
+                  "sprache": "javascript",
+                  "herkunft": "template",
+                  "status": "generiert",
+                  "code": "// Einstiegspunkt der statischen Seite.\ndocument.addEventListener('DOMContentLoaded', () => {\n  console.log('{{projekt}} geladen');\n});\n"
+                }
+              },
+              {
+                "type": "code",
+                "title": "nginx.conf",
+                "beschreibung": "nginx-Serverblock: Root /usr/share/nginx/html, langes Asset-Caching, SPA-Fallback, gzip.",
+                "data": {
+                  "sprache": "text",
+                  "herkunft": "template",
+                  "status": "generiert",
+                  "code": "server {\n    listen 80;\n    server_name _;\n    root /usr/share/nginx/html;\n    index index.html;\n\n    gzip on;\n    gzip_types text/css application/javascript text/html;\n\n    location /assets/ {\n        expires 30d;\n        add_header Cache-Control \"public, max-age=2592000, immutable\";\n    }\n\n    location / {\n        try_files $uri $uri/ /index.html;\n    }\n}\n"
+                }
+              },
+              {
+                "type": "code",
+                "title": "docker-compose.yml",
+                "beschreibung": "nginx-Container nach Docker Build Standard (§18.12.2): festes Image-Tag, restart unless-stopped, HTTP-Healthcheck, json-file-Log-Rotation.",
+                "data": {
+                  "sprache": "yaml",
+                  "herkunft": "template",
+                  "status": "generiert",
+                  "code": "services:\n  {{slug}}-web:\n    image: nginx:1.27-alpine\n    restart: unless-stopped\n    ports:\n      - \"${APP_PORT:-8080}:80\"\n    volumes:\n      - ./dist:/usr/share/nginx/html:ro\n      - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro\n    healthcheck:\n      test: [\"CMD-SHELL\", \"wget -q -O /dev/null http://localhost/ || exit 1\"]\n      interval: 30s\n      timeout: 10s\n      retries: 3\n      start_period: 10s\n    logging:\n      driver: json-file\n      options:\n        max-size: \"10m\"\n        max-file: \"3\"\n"
+                }
+              },
+              {
+                "type": "code",
+                "title": ".env.example",
+                "beschreibung": "Vorlage fuer die Umgebungsvariablen. Es gibt keine Geheimnisse — die Site ist statisch, nur der Host-Port ist konfigurierbar.",
+                "data": {
+                  "sprache": "text",
+                  "herkunft": "template",
+                  "status": "generiert",
+                  "code": "APP_PORT=8080\n"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "attribut",
+        "title": "Umgebungsvariablen",
+        "beschreibung": "Ausfuell-Pflicht vor dem Start: APP_PORT (Host-Port). Es gibt keine Geheimnisse — die Site ist statisch.",
+        "data": {
+          "herkunft": "template",
+          "variablen": [
+            {
+              "name": "APP_PORT",
+              "beschreibung": "Host-Port der Website",
+              "secret": false,
+              "default": "8080"
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

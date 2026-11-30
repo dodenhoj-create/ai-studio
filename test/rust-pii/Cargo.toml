@@ -1,0 +1,34 @@
+# julyve_pii — PyO3-Extension (maturin) fuer Performance-kritische PII-Kryptographie.
+#
+# Ruest-Port der Python-Implementierung in backend/user_pii.py (AES-256-GCM,
+# HMAC-SHA256-Blind-Index). Envelope-Format 'v<n>:<base64(nonce||ct||tag)>'
+# bleibt identisch, die Envelope- und Versionslogik bleibt in Python.
+#
+# Bauen:  docker run --rm -v "$(pwd):/io" ghcr.io/pyo3/maturin build --release
+#         (Host ist Windows, Ziel ist der Linux-Container -> Cross-Build via Docker)
+[package]
+name = "julyve_pii"
+version = "0.1.0"
+edition = "2021"
+description = "Rust PII vault: AES-256-GCM + HMAC-SHA256 blind index (ai-studio)"
+license = "MIT"
+
+[lib]
+name = "julyve_pii"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# abi3-py38: eine .abi3.so laeuft auf Python >= 3.8 (Container: 3.11).
+pyo3 = { version = "0.27", features = ["extension-module", "abi3-py38"] }
+aes-gcm = "0.10"
+hmac = "0.12"
+sha2 = "0.10"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+# maturin-Konfiguration (module-name) liegt in pyproject.toml
+# ([tool.maturin]); eine weitere [tool.maturin]-Tabelle hier in
+# Cargo.toml ist ungenutzt ("unused manifest key: tool").

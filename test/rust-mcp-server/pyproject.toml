@@ -1,0 +1,16 @@
+[build-system]
+requires = ["maturin>=1.5,<2"]
+build-backend = "maturin"
+
+[project]
+name = "julyve_mcp"
+version = "1.0.0"
+description = "Native MCP-Server-Core (Streamable HTTP + Zero-Trust Gate) — KI-Entwicklung App"
+requires-python = ">=3.9"
+
+[tool.maturin]
+# Python-Extension-Feature beim Build aktivieren
+features = ["pyo3"]
+module-name = "julyve_mcp"
+# abi3: ein Wheel für alle Python >= 3.9 (Container hat 3.11)
+abi3 = true

@@ -1,0 +1,14 @@
+{
+  "dsn_schema": "julyve_enterprise",
+  "workspace": "11111111-1111-1111-1111-111111111111",
+  "knoten": 4383,
+  "pfade_geladen": 4383,
+  "root": "root.ws_111111111111",
+  "sql_ms": 3.15,
+  "sql_treffer": 4352,
+  "rust_store_bau_ms": 6.06,
+  "rust_query_ms": 0.68,
+  "rust_treffer": 4352,
+  "paritaet": "PASS",
+  "speedup": 4.6
+}

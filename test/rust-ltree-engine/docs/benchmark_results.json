@@ -1,0 +1,62 @@
+{
+  "rust_ok": true,
+  "szenarien": [
+    {
+      "pfade": 4383,
+      "root": "s42.r",
+      "python_ms": 5.01,
+      "python_count": 4383,
+      "rust_stateless_ms": 4.51,
+      "rust_count": 4383,
+      "store_bau_ms": 3.325,
+      "rust_store_ms": 0.606,
+      "store_stats": [
+        4383,
+        798,
+        4384,
+        4384,
+        4383
+      ],
+      "speedup_store": 8.3,
+      "speedup_stateless": 1.1
+    },
+    {
+      "pfade": 10000,
+      "root": "s42.r",
+      "python_ms": 12.38,
+      "python_count": 10000,
+      "rust_stateless_ms": 11.77,
+      "rust_count": 10000,
+      "store_bau_ms": 9.544,
+      "rust_store_ms": 1.534,
+      "store_stats": [
+        10000,
+        802,
+        10001,
+        10001,
+        10000
+      ],
+      "speedup_store": 8.1,
+      "speedup_stateless": 1.1
+    },
+    {
+      "pfade": 50000,
+      "root": "s42.r",
+      "python_ms": 66.31,
+      "python_count": 50000,
+      "rust_stateless_ms": 70.82,
+      "rust_count": 50000,
+      "store_bau_ms": 54.113,
+      "rust_store_ms": 9.843,
+      "store_stats": [
+        50000,
+        802,
+        50001,
+        50001,
+        50000
+      ],
+      "speedup_store": 6.7,
+      "speedup_stateless": 0.9
+    }
+  ]
+}

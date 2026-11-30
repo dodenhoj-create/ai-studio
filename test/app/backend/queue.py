@@ -1,0 +1,394 @@
+# Julyve AI Studio - Enterprise AI Software Factory
+# Copyright (c) 2026 Architekturbuero fuer KI / Julyve
+# Licensed under the Julyve AI Studio License (JASL) v1.0
+# Commercial use: 0.5% of annual IT OpEx. Contact: info@julyve.de
+
+"""Phase 3.1: Redis/arq Queue fuer Batch-Aufgaben (Konzept §19.9).
+
+Interaktiv vs. Batch (Argon-Review):
+- Interaktiv (Chat, kleine Edits): direkt — NICHT in die Queue.
+- Batch (Verfeinerung, Code-Gen, Import): als arq-Jobs in Redis.
+
+Gradual Migration: Ohne REDIS_URL laeuft der alte Direktpfad weiter —
+queue_*() fuehren die Aufgabe dann synchron aus und liefern das direkte
+Ergebnis (kein Job-Handle), damit bestehende Frontend-Flows nicht brechen.
+
+Priorisierung (Konzept §19.9): arq 0.28 kennt keinen priority-Parameter bei
+enqueue_job — stattdessen zwei getrennte Queues: 'q_free' (Free-Tier,
+niedrige Prioritaet) und 'q_paid' (Paid-Tier, hohe Prioritaet). Zwei Worker
+hoeren jeweils genau eine Queue; der Paid-Worker stellt mehr Parallelitaet
+bereit.
+
+Storage-Schnitt: generator/import_handler/storage sind Sync-APIs. Job-Bodies
+laufen in einem Worker-Thread (asyncio.to_thread) — der arq-Loop bleibt
+bedienbar und asyncio.run-Interna der Sync-Schicht kollidieren nicht.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+
+log = logging.getLogger(__name__)
+
+REDIS_URL = os.environ.get("REDIS_URL", "").strip()
+QUEUE_ENABLED = bool(REDIS_URL)
+
+# Prioritaet = getrennte Queues (arq 0.28: kein enqueue_priority-Parameter)
+_QUEUE_FREE = "q_free"
+_QUEUE_PAID = "q_paid"
+
+# arq-Keys (Werte identisch zu arq.constants in 0.26-0.28)
+_ARQ_RESULT_PREFIX = "arq:result:"
+_ARQ_INPROG_PREFIX = "arq:in-progress:"
+_ARQ_QUEUE_PREFIX = "arq:"
+
+
+_WORKER_TASKS: list = []  # Lifespan-Handles der Worker-Loop-Tasks
+
+# ---------------------------------------------------------------- Settings
+
+
+def _parse_redis_url(url: str) -> dict:
+    """redis://[:pass@]host[:port]/db -> dict (Defaults wie arq)."""
+    import urllib.parse
+
+    parsed = urllib.parse.urlparse(url)
+    return {
+        "host": parsed.hostname or "ki-redis",
+        "port": parsed.port if parsed.port is not None else 6379,
+        "password": parsed.password,
+        "db": int(parsed.path.lstrip("/")) if parsed.path.strip("/") else 0,
+    }
+
+
+def _redis_settings():
+    """arq RedisSettings aus REDIS_URL."""
+    from arq.connections import RedisSettings
+
+    cfg = _parse_redis_url(REDIS_URL)
+    return RedisSettings(
+        host=cfg["host"], port=cfg["port"],
+        password=cfg["password"], database=cfg["db"])
+
+
+# ---------------------------------------------------------------- Status
+
+
+def queue_status() -> dict:
+    """Anstehende + laufende Jobs beider Prioritaets-Queues (§19.9)."""
+    if not QUEUE_ENABLED:
+        return {"enabled": False, "queued": 0, "running": 0,
+                "note": "REDIS_URL nicht gesetzt — Direktpfad aktiv"}
+    import redis as redis_lib
+
+    r = redis_lib.from_url(REDIS_URL)
+    pipe = r.pipeline(transaction=False)
+    pipe.zcard(_ARQ_QUEUE_PREFIX + _QUEUE_FREE)
+    pipe.zcard(_ARQ_QUEUE_PREFIX + _QUEUE_PAID)
+    free_q, paid_q = pipe.execute()
+    free_r = r.zcard(_ARQ_INPROG_PREFIX + _QUEUE_FREE)
+    paid_r = r.zcard(_ARQ_INPROG_PREFIX + _QUEUE_PAID)
+    return {
+        "enabled": True,
+        "queued": free_q + paid_q,
+        "running": free_r + paid_r,
+        "queues": {"free": free_q, "paid": paid_q},
+        "in_progress": {"free": free_r, "paid": paid_r},
+        "jobs": [],
+    }
+
+
+def job_status(job_id: str) -> dict:
+    """Status eines Jobs: wartet/laufend/fertig/fehlgeschlagen/unbekannt."""
+    if not QUEUE_ENABLED:
+        return {"job_id": str(job_id), "enabled": False,
+                "note": "REDIS_URL nicht gesetzt — Direktpfad aktiv"}
+    import redis as redis_lib
+    from arq.jobs import deserialize_result
+
+    r = redis_lib.from_url(REDIS_URL)
+    job_id = str(job_id)
+    blob = r.get(_ARQ_RESULT_PREFIX + job_id)
+    if blob:
+        try:
+            info = deserialize_result(blob)
+        except Exception:  # noqa: BLE001 — Metadaten informativ, nicht kritisch
+            info = None
+        # arq.models.JobResult (dataclass): attribute access, kein dict.get
+        def _feld(name, default=None):
+            try:
+                return getattr(info, name, default)
+            except Exception:  # noqa: BLE001
+                return default
+
+        # arq-Semantik (0.28): success=False + result=<Exception-Objekt> bei
+        # Fehlversuchen — kein eigenes traceback-Feld. Achtung: str(TimeoutError())
+        # ist LEER — deshalb success-Feld massgeblich, nicht den Text.
+        erfolg = _feld("success", True)
+        ergebnis = _feld("result")
+        fehler_text = None
+        if erfolg is False and ergebnis is not None:
+            fehler_text = str(ergebnis).strip() or type(ergebnis).__name__
+            fehler_text = fehler_text[:800]
+        out = {"job_id": job_id,
+               "status": "fehlgeschlagen" if fehler_text else "fertig",
+               "function": _feld("function"),
+               "enqueue_time": str(_feld("enqueue_time", "")),
+               "finish_time": str(_feld("finish_time", ""))}
+        if fehler_text:
+            out["fehler"] = fehler_text
+        elif ergebnis is not None:
+            out["ergebnis"] = str(ergebnis)[:500]
+        return out
+    if r.exists(_ARQ_INPROG_PREFIX + job_id):
+        return {"job_id": job_id, "status": "laufend"}
+    if (r.zscore(_ARQ_QUEUE_PREFIX + _QUEUE_FREE, job_id) is not None
+            or r.zscore(_ARQ_QUEUE_PREFIX + _QUEUE_PAID, job_id) is not None):
+        return {"job_id": job_id, "status": "wartet"}
+    return {"job_id": job_id, "status": "unbekannt"}
+
+
+# ---------------------------------------------------------------- Enqueue
+
+
+async def enqueue(func: str, *args, prio: str = "free", **kwargs) -> dict:
+    """Task in die Queue stellen (Gradual Migration: Direktpfad ohne Redis).
+
+    prio: 'free' (niedrige Prioritaet, Free-Tier) | 'paid' (hohe Prioritaet).
+    Returns: {"queued": bool, "job_id": str|None, "ergebnis": Any|None,
+              "prioritaet": str}
+    """
+    if not QUEUE_ENABLED:
+        fn = _AKTIV.get(func)
+        if fn is None:
+            raise RuntimeError(f"Unbekannte Queue-Funktion: {func}")
+        ergebnis = await fn({}, *args, **kwargs)
+        return {"queued": False, "job_id": None, "ergebnis": ergebnis,
+                "prioritaet": prio}
+
+    from arq.connections import create_pool
+
+    pool = await create_pool(_redis_settings())
+    try:
+        queue = _QUEUE_PAID if prio == "paid" else _QUEUE_FREE
+        job = await pool.enqueue_job(func, *args, _queue_name=queue, **kwargs)
+        return {"queued": True,
+                "job_id": job.job_id if job else None,
+                "ergebnis": None, "prioritaet": queue}
+    finally:
+        await pool.aclose()
+
+
+# ---------------------------------------------------------------- Tasks
+
+
+async def task_verfeinerung(ctx: dict, objekt_id: str, user_id: str,
+                            modell: str | None = None,
+                            wunsch: str = "") -> dict:
+    """arq-Job: verfeinere_objekt (Konzept §10.1) — laeuft im Worker-Thread."""
+    return await asyncio.to_thread(
+        _verfeinerung_body, ctx, objekt_id, user_id, modell, wunsch)
+
+
+def _verfeinerung_body(ctx, objekt_id, user_id, modell=None, wunsch="") -> dict:
+    """Sync-Body: Verfeinerung ausfuehren (Modell-Routing bleibt in generator)."""
+    from . import generator
+
+    ergebnis = generator.verfeinere_objekt(objekt_id, wunsch)
+    log.info("task_verfeinerung objekt=%s user=%s modell=%s fertig",
+             objekt_id, user_id, modell)
+    return {"objekt": objekt_id,
+            "erzeugt": len(ergebnis.get("erzeugt", [])),
+            "modell": ergebnis.get("modell", modell),
+            "roh": ergebnis}
+
+
+async def task_codegen(ctx: dict, objekt_id: str, user_id: str,
+                       modell: str | None = None) -> dict:
+    """arq-Job: generiere_code_aus_tabelle bzw. generiere_code_allgemein."""
+    return await asyncio.to_thread(
+        _codegen_body, ctx, objekt_id, user_id, modell)
+
+
+def _codegen_body(ctx, objekt_id, user_id, modell=None) -> dict:
+    """Sync-Body: Code-Gen inkl. Status-Update (wie post_generieren)."""
+    from . import generator
+
+    obj = generator.storage.lade_objekt(objekt_id)
+    if obj.get("type") == "entscheidungstabelle":
+        ergebnis = generator.generiere_code_aus_tabelle(objekt_id)
+    else:
+        ergebnis = generator.generiere_code_allgemein(objekt_id)
+    try:
+        generator.storage.update_objekt(objekt_id, {"status": "generiert"},
+                                        user="ki",
+                                        snapshot_action="codegen")
+    except ValueError:
+        pass
+    log.info("task_codegen objekt=%s user=%s modell=%s fertig",
+             objekt_id, user_id, modell)
+    return {"objekt": objekt_id, "status": "generiert", "roh": ergebnis}
+
+
+async def task_import(ctx: dict, dateipfad: str, user_id: str,
+                      format: str = "auto") -> dict:
+    """arq-Job: phasierte Import-Verarbeitung einer gespeicherten Datei."""
+    return await asyncio.to_thread(
+        _import_body, ctx, dateipfad, user_id, format)
+
+
+async def task_import_laufen(ctx: dict, wurzel_id: str, dateipfad: str,
+                             user_id: str) -> dict:
+    """arq-Job: phasierten Import-Flow auf bestehender Wurzel ausfuehren (§18.10)."""
+    return await asyncio.to_thread(
+        _import_laufen_body, ctx, wurzel_id, dateipfad, user_id)
+
+
+def _import_laufen_body(ctx, wurzel_id, dateipfad, user_id) -> dict:
+    """Sync-Body: phasierter Import-Flow auf bestehender Wurzel (Queue-Variante).
+
+    _phasiert_import_laufen behandelt Fehler pro Schritt intern und rueckt
+    den Wurzel-Status nur auf 'fehler' — hier setzen wir zusaetzlich 'fertig',
+    wenn kein Fehler-Detail vorliegt (Polling-Vertrag des Upload-Endpoints).
+    """
+    from pathlib import Path
+
+    from . import import_handler
+    from . import storage
+
+    pfad = Path(dateipfad)
+    try:
+        import_handler._phasiert_import_laufen(wurzel_id, pfad)
+        obj = import_handler.storage.lade_objekt(wurzel_id)
+        data = obj.get("data") or {}
+        if not data.get("import_fehler"):
+            data["import_status"] = "fertig"
+            data.pop("import_fehler", None)
+            import_handler.storage.update_objekt(
+                wurzel_id, {"data": data}, user="ki", snapshot_action="import")
+    except storage.ObjektNichtGefunden:
+        # Wurzel fehlt (Randfall): Job sauber beenden, nicht als Queue-Fehler
+        # rauschen lassen — der Endpoint validiert die Existenz vorher.
+        log.warning("task_import_laufen: Wurzel fehlt: %s", wurzel_id)
+        raise
+    log.info("task_import_laufen wurzel=%s pfad=%s user=%s fertig",
+             wurzel_id, dateipfad, user_id)
+    return {"wurzel_id": wurzel_id, "pfad": dateipfad, "status": "fertig"}
+
+
+def _import_body(ctx, dateipfad, user_id, format_="auto") -> dict:
+    """Sync-Body: phasierten Import synchron ausfuehren (§18.10)."""
+    from pathlib import Path
+
+    from . import import_handler
+
+    pfad = Path(dateipfad)
+    wurzel_id = import_handler._phasiert_import_synchron(pfad)
+    log.info("task_import pfad=%s user=%s format=%s fertig",
+             dateipfad, user_id, format_)
+    return {"pfad": dateipfad, "wurzel_id": wurzel_id, "format": format_}
+
+
+# ---------------------------------------------------------------- Worker
+
+
+async def _startup(ctx: dict) -> None:
+    log.info("KiDevWorker: Startup")
+
+
+async def _shutdown(ctx: dict) -> None:
+    log.info("KiDevWorker: Shutdown")
+
+
+class KiDevWorker:
+    """arq-Worker-Konfiguration (Konzept §19.9).
+
+    Wird vom Lifespan-Runner in main.py mit expliziter queue_name instantiiert
+    (Paid-Worker -> q_paid, Free-Worker -> q_free) — arq 0.28 pollt pro Worker
+    genau EINE Queue. `functions` sind die async-Tasks (task_*), die intern
+    in Threads mit eigenem Loop laufen (s.o.).
+    """
+
+    functions = [task_verfeinerung, task_codegen, task_import,
+                   task_import_laufen]
+    on_startup = _startup
+    on_shutdown = _shutdown
+    redis_settings = staticmethod(_redis_settings)
+    max_jobs = 1
+    poll_delay = 0.5
+    burst = False
+
+    # queue_name wird pro Instanz vom Lifespan-Runner gesetzt (main.py) —
+    # NICHT hier fixieren.
+
+
+_AKTIV = {"task_verfeinerung": task_verfeinerung,
+          "task_codegen": task_codegen,
+          "task_import": task_import,
+          "task_import_laufen": task_import_laufen}
+
+
+# ---------------------------------------------------------------- Öffn. API
+
+
+async def queue_verfeinerung(objekt_id: str, user_id: str,
+                             modell: str | None = None,
+                             wunsch: str = "",
+                             prio: str | None = None) -> dict:
+    """Verfeinerung in die Queue (Batch — Konzept §19.9).
+
+    prio: explizit ('free'/'paid', vom Endpoint via tier_prio(user-dict))
+    oder None -> DEFAULT_PRIO-Verhalten von tier_prio (user_id allein
+    tragt kein Tier — Endpunkte reichen prio aus get_current_user durch).
+    """
+    return await enqueue("task_verfeinerung", objekt_id, user_id,
+                         modell=modell, wunsch=wunsch,
+                         prio=prio or tier_prio(user_id))
+
+
+async def queue_codegen(objekt_id: str, user_id: str,
+                        modell: str | None = None,
+                        prio: str | None = None) -> dict:
+    """Code-Generierung in die Queue (Batch — Konzept §19.9)."""
+    return await enqueue("task_codegen", objekt_id, user_id,
+                         modell=modell, prio=prio or tier_prio(user_id))
+
+
+# ---------------------------------------------------------------- Tier (§19.9)
+
+
+DEFAULT_PRIO = "free"
+
+
+def tier_prio(user: dict | str | None) -> str:
+    """Prioritaets-Queue aus subscription.tier bestimmen (Konzept §19.9).
+
+    Paid-Tier -> 'paid' (q_paid, bevorzugt bedient), Free/ohne -> 'free'.
+    Akzeptiert das get_current_user-Dict ODER eine rohe user_id (Fallback,
+    falls der Endpoint kein User-Dict hat) — 'free' ist der sichere Default.
+    """
+    if isinstance(user, dict):
+        tier = ((user.get("subscription") or {}).get("tier") or "").lower()
+        if tier not in ("", "kostenlos", "free", "starter"):
+            return "paid"
+    return DEFAULT_PRIO
+
+
+async def queue_import_laufen(wurzel_id: str, dateipfad: str, user_id: str,
+                              prio: str | None = None) -> dict:
+    """Phasierten Import fuer bereits angelegte Wurzel in die Queue (§18.10).
+
+    Wird vom Import-Upload-Endpoint genutzt: Datei+Wurzel existieren schon,
+    der Job durchlaeuft nur den phasierten Analyse-Flow.
+    """
+    return await enqueue("task_import_laufen", wurzel_id, dateipfad,
+                         user_id, prio=prio or tier_prio(user_id))
+
+
+async def queue_import(dateipfad: str, user_id: str,
+                       format: str = "auto",
+                       prio: str | None = None) -> dict:
+    """Phasierten Import in die Queue (Batch — Konzept §19.9)."""
+    return await enqueue("task_import", dateipfad, user_id,
+                         format=format, prio=prio or tier_prio(user_id))

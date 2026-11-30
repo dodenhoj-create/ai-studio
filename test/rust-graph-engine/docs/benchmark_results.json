@@ -1,0 +1,52 @@
+[
+  {
+    "szenario": "4383_knoten",
+    "knoten": 4383,
+    "kanten": 4735,
+    "depth2": {
+      "max_depth": 2,
+      "python_ms": 0.62,
+      "rust_stateless_ms": 1.64,
+      "rust_store_ms": 0.01,
+      "rust_store_json_ms": 0.03,
+      "speedup_stateless": 0.4,
+      "speedup_store": 42.0,
+      "speedup_store_json": 18.2
+    },
+    "depth6": {
+      "max_depth": 6,
+      "python_ms": 5.68,
+      "rust_stateless_ms": 9.14,
+      "rust_store_ms": 4.66,
+      "rust_store_json_ms": 9.32,
+      "speedup_stateless": 0.6,
+      "speedup_store": 1.2,
+      "speedup_store_json": 0.6
+    }
+  },
+  {
+    "szenario": "10000_knoten",
+    "knoten": 10000,
+    "kanten": 10806,
+    "depth2": {
+      "max_depth": 2,
+      "python_ms": 1.35,
+      "rust_stateless_ms": 4.75,
+      "rust_store_ms": 0.02,
+      "rust_store_json_ms": 0.04,
+      "speedup_stateless": 0.3,
+      "speedup_store": 88.0,
+      "speedup_store_json": 35.6
+    },
+    "depth6": {
+      "max_depth": 6,
+      "python_ms": 16.07,
+      "rust_stateless_ms": 17.41,
+      "rust_store_ms": 16.01,
+      "rust_store_json_ms": 28.83,
+      "speedup_stateless": 0.9,
+      "speedup_store": 1.0,
+      "speedup_store_json": 0.6
+    }
+  }
+]

@@ -1,0 +1,16 @@
+[build-system]
+requires = ["maturin>=1.5,<2"]
+build-backend = "maturin"
+
+[project]
+name = "julyve_ltree"
+version = "1.0.0"
+description = "Native ltree-Engine (Subtree/Ancestors/Depth-Sort/LCA) — KI-Entwicklung App"
+requires-python = ">=3.9"
+
+[tool.maturin]
+# Python-Extension-Feature beim Build aktivieren
+features = ["pyo3"]
+module-name = "julyve_ltree"
+# abi3: ein Wheel für alle Python >= 3.9 (Container hat 3.11)
+abi3 = true

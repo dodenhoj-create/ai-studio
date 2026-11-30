@@ -1,0 +1,103 @@
+rules:
+# ---------------------------------------------------------------------------
+# Phase 1 'Secure by Design' (konzept/v009/secure_by_design_konzept.md,
+# Saeule 5): eigene Offline-Regelsaetze fuer den Code-Inspektions-Scan.
+# Bewusst KEIN `--config auto` (netwerkabhaengig/langsam) — diese Datei
+# deckt die LLM-Antipatterns ab, Bandit die restlichen Python-Plugins.
+# ---------------------------------------------------------------------------
+
+- id: python-eval-usage
+  languages: [python]
+  severity: ERROR
+  message: "eval() mit dynamischem Input erlaubt Code-Injection (LLM-Antipattern). Sicherer Parsen (json.loads) oder entfernen."
+  pattern: eval(...)
+
+- id: python-exec-usage
+  languages: [python]
+  severity: ERROR
+  message: "exec() mit dynamischem Input erlaubt Code-Injection. Nicht mit generiertem Code kombinieren."
+  pattern: exec(...)
+
+- id: python-unsafe-pickle
+  languages: [python]
+  severity: ERROR
+  message: "pickle.load(s) auf nicht-verifizierten Daten fuehrt zu beliebigem Code-Ausfuehren — nutze JSON."
+  pattern-either:
+    - pattern: pickle.load(...)
+    - pattern: pickle.loads(...)
+
+- id: python-subprocess-shell
+  languages: [python]
+  severity: ERROR
+  message: "subprocess mit shell=True erlaubt Command-Injection — Argumentliste uebergeben statt String."
+  pattern-either:
+    - pattern: subprocess.run(..., shell=True)
+    - pattern: subprocess.Popen(..., shell=True)
+    - pattern: subprocess.check_output(..., shell=True)
+    - pattern: subprocess.call(..., shell=True)
+
+- id: python-os-system
+  languages: [python]
+  severity: ERROR
+  message: "os.system uebermittelt den Input roh an die Shell — subprocess mit Argumentliste nutzen."
+  pattern: os.system(...)
+
+- id: python-weak-hash-md5
+  languages: [python]
+  severity: WARNING
+  message: "MD5 gilt als gebrochen (Kollisionsangriffe) — SHA-256 oder hoeher verwenden (Passworte: salted KDF per passlib)."
+  pattern: hashlib.md5(...)
+
+- id: python-weak-hash-sha1
+  languages: [python]
+  severity: WARNING
+  message: "SHA-1 gilt als gebrochen — SHA-256 oder hoeher verwenden."
+  pattern: hashlib.sha1(...)
+
+- id: python-hardcoded-secret
+  languages: [python]
+  severity: WARNING
+  message: "Hardcode-Secret im Code — Secrets in den KMS/env konfigurieren und im Log [REDACTED_SECRET] ausgeben."
+  pattern: $KEY = "$VAL"
+  metavariable-regex:
+    metavariable: $KEY
+    regex: (?i).*("password"|"passwd"|"pwd"|"secret"|"token"|"api_key"|"apikey"|"client_secret"|"private_key"|"access_key"|schluesse|passwort).*
+
+- id: python-sql-string-concat
+  languages: [python]
+  severity: WARNING
+  message: "SQL von Konkatenation/f-String erlaubt SQL-Injection — parameterisierte Queries ($1/%s)."
+  pattern-either:
+    - pattern: $CURSOR.execute($Q + $X)
+    - pattern: $CURSOR.execute(f"...{$X}...")
+    - pattern: $CURSOR.execute("..." % $X)
+    - pattern: $CURSOR.execute("...".format(...))
+
+- id: python-unsafe-yaml-load
+  languages: [python]
+  severity: WARNING
+  message: "yaml.load ohne SafeLoader erlaubt beliebiges Objekt-Instantiating — yaml.safe_load verwenden."
+  pattern: yaml.load(...)
+
+- id: python-http-no-tls
+  languages: [python]
+  severity: WARNING
+  message: "Klartext-HTTP uebertraegt PII unverschluesselt (DSGVO-TOM) — HTTPS erzwingen."
+  pattern-either:
+    - pattern: requests.get("http://$URL", ...)
+    - pattern: requests.post("http://$URL", ...)
+    - pattern: requests.put("http://$URL", ...)
+    - pattern: requests.delete("http://$URL", ...)
+    - pattern: requests.patch("http://$URL", ...)
+
+- id: python-flask-debug
+  languages: [python]
+  severity: WARNING
+  message: "debug=True aktiviert Remote-Debugger — Prod-Deployment ohne Debug-Flag ausliefern."
+  pattern: $APP.run(..., debug=True)
+
+- id: js-eval-usage
+  languages: [javascript, typescript]
+  severity: ERROR
+  message: "eval() mit dynamischem Input erlaubt Code-Injection — JSON.parse nutzen."
+  pattern: eval(...)

@@ -40,7 +40,7 @@
 
 Als Enterprise-Architekt und Produkt-Stratege habe ich beide Konzeptdokumente (**Dokument 1: v005-rev2 vom 05.11.2026** und **Dokument 2: Multi-Tenant & API-Key Konzept v3 vom 07.11.2026**) einem tiefgehenden Architecture & Product Audit unterzogen.
 
-**Das Gesamturteil vorweg:** Dokument 1 ist ein brillant durchdachtes, auf Principal-Architect-Niveau spezifiziertes Enterprise-Konzept mit beeindruckender Tiefe (insbesondere die LeanIX-Parität, die Dual-Canvas-Entscheidung AntV G6 + React Flow und das 4-Säulen-Ownership-Modell). **Dokument 2 (entstanden zwei Tage später) wirkt jedoch wie ein unkoordinierter Schnellschuss**, der zentrale Säulen von Dokument 1 (RBAC, Datenbank-Partitionierung, PgBouncer-Kompatibilität, Pricing-Quotas und Governance) unbemerkt einreißt. 
+**Das Gesamturteil vorweg:** Dokument 1 ist ein brillant durchdachtes, auf Principal-Architect-Niveau spezifiziertes Enterprise-Konzept mit beeindruckender Tiefe (insbesondere die EA-Standard-Abdeckung, die Dual-Canvas-Entscheidung AntV G6 + React Flow und das 4-Säulen-Ownership-Modell). **Dokument 2 (entstanden zwei Tage später) wirkt jedoch wie ein unkoordinierter Schnellschuss**, der zentrale Säulen von Dokument 1 (RBAC, Datenbank-Partitionierung, PgBouncer-Kompatibilität, Pricing-Quotas und Governance) unbemerkt einreißt. 
 
 Würde Dokument 2 exakt so implementiert, würde es die Enterprise-Readiness und die Compliance-Zertifizierbarkeit aus Dokument 1 in mehreren Kernbereichen zerstören.
 

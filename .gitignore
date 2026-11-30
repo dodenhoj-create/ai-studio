@@ -24,6 +24,25 @@ Thumbs.db
 .idea/
 *.swp
 
-# Sub-repos with own git
-test/
-prod/
+# Secrets — NIEMALS committen!
+.env
+*.key
+*.pem
+llm_config.yaml
+test/llm_config.yaml
+prod/llm_config.yaml
+
+# Rust build artifacts
+target/
+*.so
+*.pyd
+
+# Docker images / data
+*.tar
+pgdata/
+redisqueue/
+
+# Build artifacts
+test/app/frontend/dist/
+prod/app/frontend/dist/
+NUL
