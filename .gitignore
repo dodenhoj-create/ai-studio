@@ -46,3 +46,5 @@ redisqueue/
 test/app/frontend/dist/
 prod/app/frontend/dist/
 NUL
+.env.test
+.env.prod
