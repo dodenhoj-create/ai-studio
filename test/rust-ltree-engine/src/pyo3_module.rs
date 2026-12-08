@@ -62,7 +62,7 @@ fn depth_sort_to_json(r: &DepthSortResult) -> String {
 // dict-API (Kompatibilität)
 // ---------------------------------------------------------------------------
 
-fn subtree_to_py<'py>(py: Python<'py>, r: &SubtreeResult) -> PyResult<&'py PyDict> {
+fn subtree_to_py<'py>(py: Python<'py>, r: &SubtreeResult) -> PyResult<Bound<'py, PyDict>> {
     let d = PyDict::new(py);
     d.set_item("indices", r.indices.clone())?;
     d.set_item("rel_depths", r.rel_depths.clone())?;
@@ -72,7 +72,7 @@ fn subtree_to_py<'py>(py: Python<'py>, r: &SubtreeResult) -> PyResult<&'py PyDic
     Ok(d)
 }
 
-fn ancestors_to_py<'py>(py: Python<'py>, r: &AncestorsResult) -> PyResult<&'py PyDict> {
+fn ancestors_to_py<'py>(py: Python<'py>, r: &AncestorsResult) -> PyResult<Bound<'py, PyDict>> {
     let d = PyDict::new(py);
     d.set_item("texts", r.texts.clone())?;
     let idx = PyList::empty(py);
@@ -85,7 +85,7 @@ fn ancestors_to_py<'py>(py: Python<'py>, r: &AncestorsResult) -> PyResult<&'py P
     Ok(d)
 }
 
-fn depth_sort_to_py<'py>(py: Python<'py>, r: &DepthSortResult) -> PyResult<&'py PyDict> {
+fn depth_sort_to_py<'py>(py: Python<'py>, r: &DepthSortResult) -> PyResult<Bound<'py, PyDict>> {
     let d = PyDict::new(py);
     d.set_item("items", r.items.clone())?;
     d.set_item("depths", r.depths.clone())?;
@@ -110,9 +110,9 @@ fn pyo3_subtree<'py>(
     py: Python<'py>,
     paths: Vec<String>,
     root: &str,
-) -> PyResult<&'py PyDict> {
+) -> PyResult<Bound<'py, PyDict>> {
     let refs = refs_of(&paths);
-    let r = py.allow_threads(|| crate::subtree(&refs, root));
+    let r = py.detach(|| crate::subtree(&refs, root));
     subtree_to_py(py, &r)
 }
 
@@ -123,10 +123,10 @@ fn pyo3_subtree_json<'py>(
     py: Python<'py>,
     paths: Vec<String>,
     root: &str,
-) -> PyResult<&'py PyAny> {
+) -> PyResult<Bound<'py, PyAny>> {
     let refs = refs_of(&paths);
-    let r = py.allow_threads(|| crate::subtree(&refs, root));
-    Ok(pyo3::types::PyString::new(py, &subtree_to_json(&r)))
+    let r = py.detach(|| crate::subtree(&refs, root));
+    Ok(pyo3::types::PyString::new(py, &subtree_to_json(&r)).into_any())
 }
 
 /// Vorfahren (echte Präfixe, kürzester zuerst) + Eingabe-Indices.
@@ -136,9 +136,9 @@ fn pyo3_ancestors<'py>(
     py: Python<'py>,
     paths: Vec<String>,
     node: &str,
-) -> PyResult<&'py PyDict> {
+) -> PyResult<Bound<'py, PyDict>> {
     let refs = refs_of(&paths);
-    let r = py.allow_threads(|| crate::ancestors(&refs, node));
+    let r = py.detach(|| crate::ancestors(&refs, node));
     ancestors_to_py(py, &r)
 }
 
@@ -149,28 +149,28 @@ fn pyo3_ancestors_json<'py>(
     py: Python<'py>,
     paths: Vec<String>,
     node: &str,
-) -> PyResult<&'py PyAny> {
+) -> PyResult<Bound<'py, PyAny>> {
     let refs = refs_of(&paths);
-    let r = py.allow_threads(|| crate::ancestors(&refs, node));
-    Ok(pyo3::types::PyString::new(py, &ancestors_to_json(&r)))
+    let r = py.detach(|| crate::ancestors(&refs, node));
+    Ok(pyo3::types::PyString::new(py, &ancestors_to_json(&r)).into_any())
 }
 
 /// Nach (nlevel, ltree-Ordnung) sortierte Pfade.
 #[pyfunction]
 #[pyo3(name = "depth_sort", signature = (paths))]
-fn pyo3_depth_sort<'py>(py: Python<'py>, paths: Vec<String>) -> PyResult<&'py PyDict> {
+fn pyo3_depth_sort<'py>(py: Python<'py>, paths: Vec<String>) -> PyResult<Bound<'py, PyDict>> {
     let refs = refs_of(&paths);
-    let r = py.allow_threads(|| crate::depth_sort(&refs));
+    let r = py.detach(|| crate::depth_sort(&refs));
     depth_sort_to_py(py, &r)
 }
 
 /// depth_sort als JSON-String (schneller FFI-Pfad).
 #[pyfunction]
 #[pyo3(name = "depth_sort_json", signature = (paths))]
-fn pyo3_depth_sort_json<'py>(py: Python<'py>, paths: Vec<String>) -> PyResult<&'py PyAny> {
+fn pyo3_depth_sort_json<'py>(py: Python<'py>, paths: Vec<String>) -> PyResult<Bound<'py, PyAny>> {
     let refs = refs_of(&paths);
-    let r = py.allow_threads(|| crate::depth_sort(&refs));
-    Ok(pyo3::types::PyString::new(py, &depth_sort_to_json(&r)))
+    let r = py.detach(|| crate::depth_sort(&refs));
+    Ok(pyo3::types::PyString::new(py, &depth_sort_to_json(&r)).into_any())
 }
 
 /// nlevel()-Äquivalent: Label-Anzahl (0 bei ungültigem/leerem Pfad).
@@ -222,20 +222,20 @@ impl PyLtreeStore {
         })
     }
 
-    fn subtree<'py>(&self, py: Python<'py>, root: &str) -> PyResult<&'py PyDict> {
-        let r = py.allow_threads(|| self.inner.subtree(root));
+    fn subtree<'py>(&self, py: Python<'py>, root: &str) -> PyResult<Bound<'py, PyDict>> {
+        let r = py.detach(|| self.inner.subtree(root));
         subtree_to_py(py, &r)
     }
 
     /// subtree als JSON-String (schneller FFI-Pfad).
-    fn subtree_json<'py>(&self, py: Python<'py>, root: &str) -> PyResult<&'py PyAny> {
-        let r = py.allow_threads(|| self.inner.subtree(root));
-        Ok(pyo3::types::PyString::new(py, &subtree_to_json(&r)))
+    fn subtree_json<'py>(&self, py: Python<'py>, root: &str) -> PyResult<Bound<'py, PyAny>> {
+        let r = py.detach(|| self.inner.subtree(root));
+        Ok(pyo3::types::PyString::new(py, &subtree_to_json(&r)).into_any())
     }
 
     /// Direkte Kinder: Liste (kind_pfad_text, eingabe_indices-Liste).
-    fn children_of<'py>(&self, py: Python<'py>, path: &str) -> PyResult<&'py PyList> {
-        let kinder = py.allow_threads(|| self.inner.children_of(path));
+    fn children_of<'py>(&self, py: Python<'py>, path: &str) -> PyResult<Bound<'py, PyList>> {
+        let kinder = py.detach(|| self.inner.children_of(path));
         let l = PyList::empty(py);
         for (text, origs) in kinder {
             l.append((text, origs))?;
@@ -244,8 +244,8 @@ impl PyLtreeStore {
     }
 
     /// Vorfahren eines Pfads: dict {texts, indices}.
-    fn ancestors_of<'py>(&self, py: Python<'py>, path: &str) -> PyResult<&'py PyDict> {
-        let r = py.allow_threads(|| self.inner.ancestors_of(path));
+    fn ancestors_of<'py>(&self, py: Python<'py>, path: &str) -> PyResult<Bound<'py, PyDict>> {
+        let r = py.detach(|| self.inner.ancestors_of(path));
         ancestors_to_py(py, &r)
     }
 
@@ -267,7 +267,7 @@ fn engine_version() -> &'static str {
 }
 
 #[pymodule]
-fn julyve_ltree(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
+fn julyve_ltree(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(pyo3_subtree, m)?)?;
     m.add_function(wrap_pyfunction!(pyo3_subtree_json, m)?)?;
     m.add_function(wrap_pyfunction!(pyo3_ancestors, m)?)?;

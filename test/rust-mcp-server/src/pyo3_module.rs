@@ -2,7 +2,7 @@
 //!
 //! JSON-in / JSON-out über die FFI-Grenze (wie julyve_graph.blast_radius_json):
 //! Python parst/erzeugt mit orjson, Rust decode/encodiert mit serde_json.
-//! Alle Funktionen erlauben allow_threads (kein Python-Objekt im Kern).
+//! Alle Funktionen erlauben detach (kein Python-Objekt im Kern).
 
 use pyo3::prelude::*;
 
@@ -17,7 +17,7 @@ fn py_decode_request<'py>(
     raw: &str,
 ) -> PyResult<(u8, String)> {
     let mut out = py
-        .allow_threads(|| crate::decode_batch(raw))
+        .detach(|| crate::decode_batch(raw))
         .into_iter();
     let (ist_error, frame) = out
         .next()
@@ -33,7 +33,7 @@ fn py_decode_requests<'py>(
     raw: &str,
 ) -> PyResult<Vec<(u8, String)>> {
     Ok(py
-        .allow_threads(|| crate::decode_batch(raw))
+        .detach(|| crate::decode_batch(raw))
         .into_iter()
         .map(|(e, f)| (e as u8, f))
         .collect())
@@ -47,7 +47,7 @@ fn py_initialize<'py>(
     py: Python<'py>,
     client_proto_version: Option<String>,
 ) -> PyResult<String> {
-    let r = py.allow_threads(|| crate::initialize(
+    let r = py.detach(|| crate::initialize(
         client_proto_version.as_deref(),
     ));
     Ok(r.to_string())
@@ -68,7 +68,7 @@ fn py_http_plan<'py>(
     hat_response: bool,
     body: &str,
 ) -> PyResult<(u16, &'static str, Option<String>)> {
-    let (status, ctype, o) = py.allow_threads(|| {
+    let (status, ctype, o) = py.detach(|| {
         crate::http_plan(
             accept.as_deref(),
             is_batch,
@@ -138,7 +138,7 @@ fn py_gate_response_json(node_id: &str, draft_id: &str) -> String {
 #[pyfunction]
 #[pyo3(name = "server_info")]
 fn py_server_info<'py>(py: Python<'py>) -> PyResult<String> {
-    let info = py.allow_threads(|| {
+    let info = py.detach(|| {
         serde_json::json!({
             "name": crate::SERVER_NAME,
             "version": crate::SERVER_VERSION,
@@ -154,11 +154,11 @@ fn engine_version() -> &'static str {
 }
 
 #[pymodule]
-fn julyve_mcp(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
+fn julyve_mcp(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_decode_request, m)?)?;
     m.add_function(wrap_pyfunction!(py_decode_requests, m)?)?;
     m.add_function(wrap_pyfunction!(py_initialize, m)?)?;
-    m.add_function(wrap_pyfunction!(py_http_plan, m)?);
+    m.add_function(wrap_pyfunction!(py_http_plan, m)?)?;
     m.add_function(wrap_pyfunction!(py_gate_evaluate, m)?)?;
     m.add_function(wrap_pyfunction!(py_is_agentic_from_user, m)?)?;
     m.add_function(wrap_pyfunction!(py_draft_json, m)?)?;
