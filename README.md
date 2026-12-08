@@ -34,7 +34,7 @@ Deployment laufen über eine Plattform — drei Ebenen in einem PostgreSQL-Graph
 
 ```bash
 # 1. Repo klonen
-git clone https://github.com/julyve/ai-studio.git
+git clone https://github.com/dodenhoj-create/ai-studio.git
 cd ai-studio
 
 # 2. Konfiguration aus Beispielen erstellen
@@ -115,14 +115,48 @@ docker compose up -d
 | `konzept/` | Konzept-Dokumente (v006 archiviert, v007/v009 aktuell) |
 | `dev/` | Lokale Entwicklung (geplant) |
 
-Konzept-Dokumente: `konzept/v006/` (archiviert) und `konzept/v007/`
-(Gesamtkonzept, inkl. `00_zielbild.md`, `01_eam_datenmodell.md`,
-`03_ki_entwicklung.md`, `07_roadmap.md` u.a.).
+Konzept-Dokumente: `konzept/v006/` und `konzept/v007/` (archiviert),
+`konzept/v009/` (aktuell, inkl. SSO-Broker, Secure by Design, IPD-Projektdemand).
 
 ## Strategieprinzipien
 
 1. **Kanban First** — Jede Mutation (Graph, Code, Deployment, Review) als Kanban-Auftrag
 2. **Rust First** — Performance-kritische Pfade in PyO3 (julyve_graph, julyve_mcp, julyve_pii, julyve_ltree), Business-Logik in Python
+
+## Deployment (Test → Prod)
+
+Das Deploy folgt dem **Fail-Fast-Prinzip**: alle environment-spezifischen Werte
+(URLs, Ports, Keys) sind Pflicht-Env-Vars ohne Default. Fehlt eine Var →
+Container startet nicht (kein stiller Fehlbetrieb mit Test-URLs).
+
+### .env-Dateien
+
+```
+AI-Studio/
+  .env.test    ← Test-Env (ollama-cloud, idm-test.julyve.de, port 8090)
+  .env.prod    ← Prod-Env (Mistral EU, idm.julyve.de, port 8091)
+  deploy-prod.sh ← Automatisierter Deploy mit Rollback + Smoke Test
+```
+
+### Deploy-Script
+
+```bash
+bash deploy-prod.sh
+```
+
+Das Script: Pre-Flight Env-Check → Code-Sync test→prod → Build → Health Check →
+OIDC Redirect Verify → Auto-Rollback bei Fail.
+
+### SSO / OIDC
+
+Julyve AI Studio nutzt **Julyve IDM** als zentralen OIDC-Provider.
+SSO funktioniert über BFF-Pattern (Redis-Sessions, keine rohen JWT in Cookies):
+
+- **Website** (julyve.de) → OIDC Login → BFF-Session → SSO zu AI Studio & Wiki
+- **AI Studio** (aistudio.julyve.de) → Silent Auth via IDM Master-Session
+- **Wiki** (wiki.julyve.de) → OIDC Client, Silent Auth
+
+Detaillierte Konfiguration: siehe Skill `julyve-idm-sso`.
 
 ## Technologien
 
