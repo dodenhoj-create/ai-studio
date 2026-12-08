@@ -40,7 +40,7 @@ impl PyPiiMap {
 
     /// Klassenmethode: Map aus Token→Wert-Dict (stateless Rehydrate).
     #[staticmethod]
-    fn from_dict(tokens: &PyDict) -> PyResult<PyPiiMap> {
+    fn from_dict(tokens: &Bound<'_, PyDict>) -> PyResult<PyPiiMap> {
         let map: std::collections::HashMap<String, String> = tokens.extract()?;
         Ok(PyPiiMap { inner: PiiMap::from_tokens(map) })
     }
@@ -75,7 +75,7 @@ impl PyPiiMap {
 
     /// Dict Token → Originalwert (Request-Lebensdauer; kein Persistenz-
     /// Contract — die Map lebt nur im RAM des Requests).
-    fn as_dict<'py>(&self, py: Python<'py>) -> PyResult<&'py PyDict> {
+    fn as_dict<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let d = PyDict::new(py);
         for (token, wert) in self.inner.tokens_map() {
             d.set_item(token, wert)?;
@@ -97,7 +97,7 @@ fn rehydrate(text: &str, pii_map: PyRef<'_, PyPiiMap>) -> String {
 }
 
 #[pymodule]
-fn julyve_pii(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
+fn julyve_pii(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(scrub, m)?)?;
     m.add_function(wrap_pyfunction!(rehydrate, m)?)?;
     m.add_class::<PyPiiMap>()?;

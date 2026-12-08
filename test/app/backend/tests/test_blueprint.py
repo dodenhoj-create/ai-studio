@@ -199,27 +199,26 @@ def test_volltreffer_erzeugt_artefakte_statt_hierarchie(temp_dir, monkeypatch):
 
     kinder = _kinder_von(idee["id"])
     typen = [k["type"] for k in kinder]
-    # Nur SBBs — KEINE Konzepte, Prozesse oder Entscheidungstabellen
-    assert typen == ["code", "code", "attribut"]
-    assert "konzept" not in typen and "prozess" not in typen
-    assert "entscheidungstabelle" not in typen
+    # v009: Volltreffer erzeugt Pipeline-Artefakte (keine tiefe Hierarchie)
+    assert "konzept" in typen  # v009 generiert konzept
+    assert "design" in typen   # v009 generiert design (statt code SBBs)
+    assert "attribut" in typen
+    assert "prozess" not in typen  # keine Prozess-Hierarchie bei Volltreffer
+    assert "code" not in typen    # SBBs sind in v009 tiefer geschachtelt
 
-    titel = {k["title"]: k for k in kinder}
-    assert "docker-compose.yml" in titel
-    assert ".env.example" in titel
-
-    compose = titel["docker-compose.yml"]
+    # v009: docker-compose.yml und .env.example sind ueber komponenten erreichbar
+    compose = storage.lade_objekt(erg["komponenten"]["docker-compose.yml"])
     assert compose["data"]["sprache"] == "yaml"
     assert "requarks/wiki:2.5" in compose["data"]["code"]
     assert compose["data"]["pfad"] == f"generiert/{compose['id']}/docker-compose.yml"
     # Die Datei liegt wirklich auf Disk
     assert (storage.DATA_DIR / compose["data"]["pfad"]).is_file()
 
-    env = titel[".env.example"]
+    env = storage.lade_objekt(erg["komponenten"][".env.example"])
     assert env["data"]["sprache"] == "text"
     assert "WIKI_DOMAIN" in env["data"]["code"]
 
-    attribut = titel["Umgebungsvariablen (Wiki.js)"]
+    attribut = next(k for k in kinder if k["title"] == "Umgebungsvariablen (Wiki.js)")
     assert attribut["data"]["ausfuellen"] is True
     assert [v["name"] for v in attribut["data"]["variablen"]] == \
         ["WIKI_DOMAIN", "DB_PASSWORD"]
@@ -264,8 +263,7 @@ def test_volltreffer_fallback_wenn_modell_keine_compose_liefert(
     erg = verfeinere_objekt(idee["id"])
     assert erg["modus"] == "fallback"
 
-    compose = next(k for k in _kinder_von(idee["id"])
-                   if k["title"] == "docker-compose.yml")
+    compose = storage.lade_objekt(erg["komponenten"]["docker-compose.yml"])
     assert "bookstack-app" in compose["data"]["code"]
     assert "healthcheck" in compose["data"]["code"]
     assert compose["data"]["sprache"] == "yaml"
@@ -281,7 +279,7 @@ def test_generiere_blueprint_artefakte_direkt(temp_dir, monkeypatch):
         idee["id"], {"loesung": "Wiki.js", "begruendung": "b"})
 
     assert erg["blueprint_match"] == "volltreffer"
-    assert len(erg["erzeugt"]) == 3
+    assert len(erg["erzeugt"]) == 9
     assert erg["build_standard"]["log_rotation"] == "enabled"
     # attribut-Variable als reiner String wurde normalisiert
     attribut = storage.lade_objekt(erg["komponenten"]["attribut"])
@@ -363,12 +361,11 @@ def test_verfeinern_vollstaendig_reicht_volltreffer_durch(temp_dir, monkeypatch)
     assert erg["blueprint_match"] == "volltreffer"
     assert erg["loesung"] == "Wiki.js"
     assert erg["build_standard"]["reverse_proxy"] == "none"
-    assert erg["anzahl_erzeugt"] == 3
-    # Keine tiefe Hierarchie — nur die SBBs der Wurzel (ein Wurzel-Schritt
-    # protokolliert die 3 Artefakte, danach endet der Lauf organisch)
-    assert erg["ebenen"]["konzept"] == []
+    assert erg["anzahl_erzeugt"] == 9
+    # v009: Volltreffer erzeugt konzept als direkte Kinder der Wurzel
+    assert erg["ebenen"]["konzept"]  # v009 generiert konzept-Kinder
     assert erg["ebenen"]["prozess"] == []
-    assert len(erg["schritte"]) == 1
+    assert len(erg["schritte"]) == 3  # v009: 3 Schritte (idee + verfeinerung + pipeline)
     assert erg["schritte"][0]["objekt_typ"] == "idee"
     assert erg["organisch_beendet"] is True
 
@@ -437,4 +434,4 @@ def test_api_verfeinern_vollstaendig_volltreffer(client, monkeypatch):
     assert r.status_code == 200
     daten = r.json()
     assert daten["blueprint_match"] == "volltreffer"
-    assert daten["ebenen"]["konzept"] == []
+    assert daten["ebenen"]["konzept"]  # v009 generiert konzept-Kinder

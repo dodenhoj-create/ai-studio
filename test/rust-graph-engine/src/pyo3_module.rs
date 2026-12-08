@@ -56,7 +56,7 @@ fn result_to_json(r: &crate::BlastRadiusResult) -> String {
     obj.to_string()
 }
 
-fn erg_to_py<'py>(py: Python<'py>, r: &crate::BlastRadiusResult) -> PyResult<&'py PyDict> {
+fn erg_to_py<'py>(py: Python<'py>, r: &crate::BlastRadiusResult) -> PyResult<Bound<'py, PyDict>> {
     let d = PyDict::new(py);
     let items = PyList::empty(py);
     for it in &r.items {
@@ -97,10 +97,10 @@ fn pyo3_blast_radius_json<'py>(
     start_node: &str,
     max_depth: usize,
     edge_types: Option<Vec<String>>,
-) -> PyResult<&'py PyAny> {
-    let r = py.allow_threads(|| crate::blast_radius(edges, edge_types, start_node, max_depth));
+) -> PyResult<Bound<'py, PyAny>> {
+    let r = py.detach(|| crate::blast_radius(edges, edge_types, start_node, max_depth));
     let json = result_to_json(&r);
-    Ok(PyString::new(py, &json))
+    Ok(PyString::new(py, &json).into_any())
 }
 
 /// Stateless Blast-Radius-BFS (Store-Bau + Traversierung in einem Aufruf).
@@ -112,10 +112,10 @@ fn pyo3_blast_radius<'py>(
     start_node: &str,
     max_depth: usize,
     edge_types: Option<Vec<String>>,
-) -> PyResult<&'py PyDict> {
+) -> PyResult<Bound<'py, PyDict>> {
     // GIL freigeben während Rust rechnet (wichtig bei großen Graphen und
     // parallelen FastAPI-Requests).
-    let r = py.allow_threads(|| crate::blast_radius(edges, edge_types, start_node, max_depth));
+    let r = py.detach(|| crate::blast_radius(edges, edge_types, start_node, max_depth));
     erg_to_py(py, &r)
 }
 
@@ -141,10 +141,10 @@ impl PyGraphStore {
         py: Python<'py>,
         start_node: &str,
         max_depth: usize,
-    ) -> PyResult<&'py PyDict> {
-        // allow_threads verlangt eine Send-Borrow — GraphStore hält nur
+    ) -> PyResult<Bound<'py, PyDict>> {
+        // detach verlangt eine Send-Borrow — GraphStore hält nur
         // Plain-Data (HashMap/String/usize), das ist Sync.
-        let r = py.allow_threads(|| self.inner.blast_radius(start_node, max_depth));
+        let r = py.detach(|| self.inner.blast_radius(start_node, max_depth));
         erg_to_py(py, &r)
     }
 
@@ -154,10 +154,10 @@ impl PyGraphStore {
         py: Python<'py>,
         start_node: &str,
         max_depth: usize,
-    ) -> PyResult<&'py PyAny> {
-        let r = py.allow_threads(|| self.inner.blast_radius(start_node, max_depth));
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let r = py.detach(|| self.inner.blast_radius(start_node, max_depth));
         let json = result_to_json(&r);
-        Ok(PyString::new(py, &json))
+        Ok(PyString::new(py, &json).into_any())
     }
 
     /// Kanten/Knoten-Diagnostik: (Knoten mit Out-Degree > 0, Kantenzahl).
@@ -173,7 +173,7 @@ fn engine_version() -> &'static str {
 }
 
 #[pymodule]
-fn julyve_graph(_py: Python<'_>, m: &PyModule) -> PyResult<()> {
+fn julyve_graph(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(pyo3_blast_radius, m)?)?;
     m.add_function(wrap_pyfunction!(engine_version, m)?)?;
     m.add_class::<PyGraphStore>()?;
