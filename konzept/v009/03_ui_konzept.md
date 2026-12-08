@@ -72,4 +72,70 @@ Mit v008 rückt **`💬 Chat`** an die erste Position der Hauptnavigation. Die N
 2. **Erzwungener Ownership-Handover-Dialog beim Entfernen von Mitgliedern:**
    - Bevor ein Mitglied aus einem Workspace entfernt werden kann, prüft das Backend `node_ownership_assignments`. Hält die Person aktive Owner-Rollen, erzwingt ein Modal die atomare Übergabe an einen Nachfolger oder die hinterlegten Stellvertreter (`deputy_user_id`), damit keine führerlosen Applikationen oder ungewollten Seal-Brüche entstehen.
 
+### 2.5 Design-Konsistenz-Prinzipien (v009-Ergänzung)
+
+Die v008-Navigation definiert **was** jeder View zeigt. Die Konsistenz-Prinzipien definieren **wo** grundlegende Aktionen konsistent platziert sind — unabhängig davon, über welchen Menüpunkt der Nutzer das Objekt erreicht.
+
+#### Prinzip 1: Editieren dort wo man das Objekt sieht
+
+Eine Editier-Funktion ist immer am Ort der Objekt-Ansicht:
+
+| View | Editier-Ort | Mechanismus |
+|------|-------------|------------|
+| **Inventory** | Inline in der Tabelle | Klick auf Zelle → Dropdown/Input |
+| **FullView** | Sticky-Header Toggle | "✏️ Bearbeiten" / "✕ Schließen" |
+| **Landscape** | Doppelklick → FullView | Landscape selbst hat keine Inline-Edit (bewusst: Graph bleibt statisch) |
+| **AI Studio** | DetailPanel rechts | "⊕ Kind-Objekt" im Baum, Felder im Panel |
+
+**Konsistenz-Regel:** Der Nutzer editiert dort, wo er das Objekt sieht — niemals in einem versteckten Submenü. Ausname: Landscape (Graph bleibt statisch, Editieren nur über FullView-Doppelklick).
+
+#### Prinzip 2: Zurück führt dorthin wo man herkam
+
+Der Zurück-Button ist **kontext-aware**: er führt zurück zur Ansicht, aus der der Nutzer gekommen ist — nicht immer zur selben Seite.
+
+| Herkommen | Zurück-Button führt zu | Text |
+|-----------|----------------------|------|
+| Landscape → FullView | `#/landscape` | "← Landscape" |
+| Inventory → FullView | `#/inventory` | "← Inventory" |
+| AI Studio → Projekt | `#/ai-studio` | "← Zurück" (Projektliste) |
+
+**Konsistenz-Regel:** `history.back()` als Fallback, Hash-basiertes Routing als Primärpfad. Der Zurück-Button zeigt auf den Herkunfts-View, nicht auf einen fixen Default.
+
+#### Prinzip 3: Suche ist global oder gar nicht
+
+Die Global Search Bar (`Ctrl+Shift+K`) in der TopNav ist die **einzige** Such-Leiste. Pro-View-Suchfelder (z.B. nur in Inventory) werden vermieden — sie verwirren Nutzer, die die Suche bereits aus der TopNav kennen.
+
+| View | Eigene Suche? | Begründung |
+|------|---------------|-----------|
+| Inventory | ✅ ja (Facetten-Sidebar) | Inventory ist die Durchsuche-Ansicht, Facetten brauchen eigene Filter |
+| FullView | ❌ nein | Global Search findet das Objekt, FullView ist Detail-Ansicht |
+| Landscape | ❌ nein | Global Search findet Nodes, Landscape ist visuelle Übersicht |
+| AI Studio | ❌ nein | Global Search findet Projekte/Objekte, Baum ist Navigation |
+
+**Konsistenz-Regel:** Eine Suche — die Global Search Bar. Ausname: Inventory-Facetten sind kein eigenes Suchfeld, sondern Filter für die bereits sichtbare Tabelle.
+
+#### Prinzip 4: Neuanlegen an einem Ort
+
+Das Anlegen neuer Objekte passiert an **einem** definierten Ort pro Ebene:
+
+| Ebene | Anlege-Ort | Mechanismus |
+|------|-------------|------------|
+| EAM (Inventory) | "+ New Fact Sheet" Button | Modal mit Type-Auswahl |
+| Entwicklung (AI Studio) | "+ Kind-Objekt" im Baum | Baum-Insert am ausgewählten Parent |
+| FullView/Landscape | ❌ nein | Neuanlegen nur über Inventory oder AI Studio |
+
+**Konsistenz-Regel:** FullView und Landscape sind Ansichts-Modi, keine Anlege-Modi. Anlegen passiert in der Verwaltenden Ansicht (Inventory für EAM, AI Studio für Entwicklung).
+
+#### Prinzip 5: Löschen mit Bestätigung
+
+Löschen ist immer ein **expliziter Akt** mit Bestätigungs-Dialog — niemals versehentlich:
+
+| View | Löschen-Ort | Bestätigung |
+|------|-------------|------------|
+| FullView | "🗑 Löschen" im Header | Modal: "Wirklich löschen?" |
+| Inventory | ❌ nein (nur View) | — (Löschen über FullView) |
+| AI Studio | ❌ nein (nur View) | — (Löschen über FullView) |
+
+**Konsistenz-Regel:** Kein Löschen ohne Bestätigung. Kein Löschen in Ansichts-Modi die nur Daten zeigen (Inventory, Landscape). Löschen nur in der Detail-Ansicht (FullView).
+
 ---

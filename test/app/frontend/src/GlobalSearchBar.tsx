@@ -158,7 +158,12 @@ export default function GlobalSearchBar({ workspaceId, onOeffnenNode }: GlobalSe
     if (onOeffnenNode) onOeffnenNode(item)
     // FullView-Route: #/inventory/:type/:id — der Hash-Router (App.tsx) parst
     // ausschließlich die ID, das Typ-Segment ist dekorativ.
-    else window.location.hash = `#/inventory/${encodeURIComponent(item.node_type)}/${item.id}`
+    // Dogfood F1: Global Search als Herkunft signalisieren ('← Zurück' +
+    // history.back() in der FullView), App.tsx lauscht auf dieses Event.
+    else {
+      try { window.dispatchEvent(new CustomEvent('ki-fullview-herkunft', { detail: 'search' })) } catch { /* egal */ }
+      window.location.hash = `#/inventory/${encodeURIComponent(item.node_type)}/${item.id}`
+    }
   }, [onOeffnenNode])
 
   // ---- Keyboard-Navigation im Dropdown ----

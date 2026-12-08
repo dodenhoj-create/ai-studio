@@ -188,14 +188,11 @@ export function WorkspaceSwitcher({ workspaces, onGeaendert }: {
           borderRadius: 6, padding: '5px 10px', fontSize: 12,
           cursor: 'pointer', fontFamily: 'system-ui, sans-serif', maxWidth: 220,
         }}
-        title="Aktiven Workspace wechseln"
+        title={`Aktiven Workspace wechseln — ${aktueller.workspace_name ?? aktueller.workspace_id.slice(0, 8)}`}
       >
         <span>🏢</span>
         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          {aktueller.workspace_name ?? aktueller.workspace_id.slice(0, 8)}
-        </span>
-        <span style={{ fontSize: 9, color: '#9aa0a6', border: '1px solid #3d5175', borderRadius: 3, padding: '0 3px' }}>
-          {aktueller.role ?? ''}
+          {(() => { const n = aktueller.workspace_name ?? aktueller.workspace_id.slice(0, 8); const parts = n.trim().split(/\s+/); return parts.length > 1 ? parts[parts.length - 1] : n; })()}
         </span>
         <span style={{ fontSize: 8, color: '#9aa0a6' }}>{offen ? '▲' : '▼'}</span>
       </button>
@@ -298,23 +295,11 @@ export function UserMenu({ user, workspaces }: {
 
   const abmelden = () => {
     setOffen(false)
-    // B3-Fix: wie App.tsx logout() — kein Redirect auf julyve.de/logout
-    // (404!). Token entfernen, Logindialog zeigt sich sofort.
+    // Konzept v009 Kapitel 16 (Single Logout): Token entfernen + navigieren
+    // zum OIDC-Logout — terminiert die Studio-BFF-Session und die IDM-
+    // Master-Session (Back-Channel-Logout an Website/Wiki).
     try { clearAuthToken() } catch { /* egal */ }
-    // SSO-Cookie best-effort löschen — NUR wenn tatsächlich ein
-    // julyve_user-Cookie (von julyve.de gesetzt, Domain=.julyve.de, hier
-    // lesbar) existiert. Ohne Cookie kein Fetch → kein 404-Console-Rauschen.
-    // Füge-User ohne SSO (direkte Registrierung/DB-Login) sind nicht betroffen.
-    try {
-      if (/(?:^|;\s*)julyve_user=/.test(document.cookie)) {
-        fetch('https://julyve.de/logout', { mode: 'no-cors', credentials: 'include' })
-          .catch(() => { /* egal */ })
-      }
-    } catch { /* egal */ }
-    // B3-Zusatz: App-Auth-State zurücksetzen (setUser(null)) — UserMenu kennt
-    // den App-State nicht; der Event-Listener in App.tsx setzt den User null
-    // → LoginDialog VOLLBILD ohne Reload/Redirect.
-    try { window.dispatchEvent(new Event('ki-auth-unauthorized')) } catch { /* egal */ }
+    try { window.location.href = '/api/auth/logout' } catch { /* egal */ }
   }
 
   const punkte: Array<{ label: string; hash: string; testid: string; zeige: boolean; icon: string }> = [
@@ -337,7 +322,7 @@ export function UserMenu({ user, workspaces }: {
           background: 'transparent', border: 'none', cursor: 'pointer',
           color: '#e8eaed', fontFamily: 'system-ui, sans-serif', padding: 2,
         }}
-        title={`${user.email} — Menü`}
+        title={`${user.name} — ${user.email}`}
       >
         <span style={{
           width: 26, height: 26, borderRadius: '50%',
@@ -345,11 +330,6 @@ export function UserMenu({ user, workspaces }: {
           fontSize: 11, fontWeight: 700,
           display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
         }}>{initialen(user.name)}</span>
-        <span style={{ fontSize: 12 }}>{user.name}</span>
-        <span style={{
-          fontSize: 10, color: '#9aa0a6', border: '1px solid #3d5175',
-          borderRadius: 4, padding: '0 4px',
-        }}>{user.rolle}</span>
         <span style={{ fontSize: 8, color: '#9aa0a6' }}>{offen ? '▲' : '▼'}</span>
       </button>
       {offen && (

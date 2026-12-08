@@ -17,6 +17,7 @@ import asyncio
 import concurrent.futures
 import json
 import logging
+import re
 import shutil
 import sqlite3
 import time
@@ -50,7 +51,16 @@ def _schreibe_json(pfad: Path, daten) -> None:
 
 
 def _schreibe_renderung(obj: dict) -> None:
-    """Mensch-lesbare Markdown-Darstellung des Objekts erzeugen (Konzept §8)."""
+    """Mensch-lesbare Markdown-Darstellung des Objekts erzeugen (Konzept §8).
+
+    Voller Konzept-Kreislauf (v010):
+    - `data.renderung_full` (voller Markdown-Text) → als Hauptinhalt statt
+      nur Beschreibung + JSON-Dump.
+    - `data.source_files` (Array von Dateipfaden im Konzept-Verzeichnis) →
+      '## Quelldateien'-Abschnitt mit API-Proxy-Links oben im Dokument.
+    - Ohne beides: bisheriges Auto-Gen-Verhalten (Kopf + Beschreibung + JSON).
+    """
+    data = obj.get("data") or {}
     zeilen = [
         f"# {obj['title']}",
         "",
@@ -59,16 +69,124 @@ def _schreibe_renderung(obj: dict) -> None:
         f"- **Parent:** {obj.get('parent') or '—'}",
         f"- **Erstellt:** {obj.get('created')} | **Geändert:** {obj.get('modified')}",
         "",
-        "## Beschreibung",
-        obj.get("beschreibung") or "—",
     ]
-    data = obj.get("data") or {}
-    if data:
-        zeilen += ["", "## Daten", "```json",
-                   json.dumps(data, ensure_ascii=False, indent=2), "```"]
+    quelldateien = data.get("source_files") or []
+    if quelldateien:
+        zeilen += ["## Quelldateien", ""]
+        for p in quelldateien:
+            zeilen.append(
+                f"- [`{p}`](/api/konzept-datei?pfad={p})  "
+                f"*(Konzept-Verzeichnis: `/app/konzept/{p}`)*")
+        zeilen += [
+            "",
+            "Die Quelldateien liegen im gemounteten Konzept-Verzeichnis "
+            "(`C:/Data/privat/AI/projekte/AI-Studio/konzept` bzw. im Container "
+            "`/app/konzept`) und sind über `GET /api/konzept-datei?pfad=<pfad>` "
+            "abrufbar.",
+            "",
+        ]
+    renderung_full = data.get("renderung_full")
+    if isinstance(renderung_full, str) and renderung_full.strip():
+        zeilen.append(renderung_full.strip())
+    else:
+        zeilen += ["## Beschreibung", obj.get("beschreibung") or "—"]
+        if data:
+            zeilen += ["", "## Daten", "```json",
+                       json.dumps(data, ensure_ascii=False, indent=2), "```"]
     p = OBJEKTE_DIR / obj["id"] / "renderung.md"
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text("\n".join(zeilen) + "\n", encoding="utf-8")
+
+
+# ------------------------------------------- Konzept als Datei (Kreislauf-Hook)
+
+def _konzept_slug(titel: str) -> str:
+    """Titel → Datei-Slug in kebab-case (keine Leerzeichen/Umlaute/Sonderzeichen)."""
+    s = str(titel or "").lower()
+    for a, b in (("ä", "ae"), ("ö", "oe"), ("ü", "ue"), ("ß", "ss")):
+        s = s.replace(a, b)
+    s = re.sub(r"[^a-z0-9]+", "-", s).strip("-")
+    return (s[:80] or "konzept").strip("-") or "konzept"
+
+
+def _konzept_versions_ordner(data: dict) -> str:
+    """Konzept-Version → Verzeichnisname v00X (data.version, Default v009).
+
+    Tolerant: 'v009'/'V009'/'9'/9 → 'v009'; ungültige Werte fallen auf v009.
+    """
+    raw = (data or {}).get("version")
+    if raw is None:
+        return "v009"
+    txt = str(raw).strip().lower().lstrip("v")
+    try:
+        return f"v{int(txt):03d}"
+    except ValueError:
+        return "v009"
+
+
+def _konzept_markdown(obj: dict) -> str:
+    """Markdown-Volltext des Konzept-Objekts (renderung_full oder Beschreibung)."""
+    data = obj.get("data") or {}
+    voll = data.get("renderung_full")
+    body = voll.strip() if isinstance(voll, str) and voll.strip() \
+        else (obj.get("beschreibung") or "").strip()
+    zeilen = [
+        f"# {obj['title']}",
+        "",
+        f"**Objekt-ID:** `{obj['id']}` | **Typ:** {obj['type']} | "
+        f"**Status:** {obj['status']} | "
+        f"**Konzept-Version:** {_konzept_versions_ordner(data)}",
+        "",
+        "*Automatisch von der Verfeinerungs-Pipeline geschrieben "
+        "(Konzept-Kreislauf-Hook).*",
+        "",
+        body or "(kein Inhalt)",
+    ]
+    return "\n".join(zeilen) + "\n"
+
+
+def _schreibe_konzept_datei(obj: dict) -> str | None:
+    """Konzept-Objekt als Markdown in das Konzept-Verzeichnis schreiben.
+
+    Hook der bestehenden Verfeinerungslogik (KEINE neue Pipeline): gerufen
+    bei der Erzeugung eines Konzepts (`neues_objekt`) und bei jeder
+    Daten-/Beschreibungsänderung (`update_objekt`). Ziel:
+    `/app/konzept/<v00X>/<slug>.md` — slug = Titel in kebab-case, v00X =
+    `data.version` (Default v009).
+
+    - Verzeichnis nicht vorhanden (Host-Dev/Tests ohne Mount) → None, still.
+    - Liegt am Ziel-Pfad schon das Konzept eines ANDEREN Objekts → Kollision:
+      kurze Objekt-ID als Suffix (`slug-ad3fe9.md`).
+    - Returns: relativer Pfad ("v009/slug.md") oder None.
+    """
+    if (obj.get("type") or "") != "konzept":
+        return None
+    basis = Path(config.KI_KONZEPT_DIR)
+    try:
+        if not basis.is_dir():
+            return None
+    except OSError:
+        return None
+    verz = _konzept_versions_ordner(obj.get("data") or {})
+    slug = _konzept_slug(obj.get("title"))
+    ziel = basis / verz / f"{slug}.md"
+    if ziel.is_file():
+        try:
+            marker = ziel.read_text(encoding="utf-8", errors="replace")[:400]
+        except OSError:
+            marker = ""
+        if f"`{obj['id']}`" not in marker and f"id: {obj['id']}" not in marker:
+            kurz = str(obj.get("id") or "").split("-")[-1] or "dup"
+            ziel = basis / verz / f"{slug}-{kurz}.md"
+    try:
+        ziel.parent.mkdir(parents=True, exist_ok=True)
+        ziel.write_text(_konzept_markdown(obj), encoding="utf-8")
+    except OSError as e:
+        logging.warning("Konzept-Datei %s konnte nicht geschrieben werden: %s",
+                        ziel, e)
+        return None
+    return f"{verz}/{ziel.stem}.md"
+
 
 
 def _aktualisiere_index(obj: dict) -> None:
@@ -273,6 +391,23 @@ def neues_objekt(type_: str, title: str, parent: str | None = None,
     # §19.3: Projekt-Berechtigung anlegen (owner = eingeloggter User)
     if type_ == "idee":
         projekt_anlegen(oid, owner_user_id=user)
+    # Konzept als Datei (Kreislauf-Hook): ein frisch erzeugtes Konzept wird
+    # sofort als Markdown im Konzept-Verzeichnis abgelegt (/app/konzept/v00X/
+    # SLUG.md) und der relative Pfad in data.source_files verlinkt — voller
+    # Konzept-Kreislauf, Teil der Verfeinerungslogik (KEINE neue Pipeline).
+    if type_ == "konzept":
+        try:
+            relpfad = _schreibe_konzept_datei(obj)
+            if relpfad:
+                neue_data = dict(obj.get("data") or {})
+                liste = [str(p) for p in (neue_data.get("source_files") or [])]
+                if relpfad not in liste:
+                    liste.insert(0, relpfad)
+                neue_data["source_files"] = liste
+                obj["data"] = neue_data
+        except Exception:  # noqa: BLE001 — Kreislauf-Hook darf Erzeugung nie sprengen
+            logging.warning("Konzept-Datei-Hook für %s fehlgeschlagen",
+                            oid, exc_info=True)
     _schreibe_json(OBJEKTE_DIR / oid / "objekt.json", obj)
     _schreibe_renderung(obj)
     _aktualisiere_index(obj)
@@ -340,6 +475,27 @@ def update_objekt(oid: str, felder: dict, user: str = "user",
     _schreibe_json(OBJEKTE_DIR / oid / "objekt.json", obj)
     _schreibe_renderung(obj)
     _aktualisiere_index(obj)
+    # Konzept als Datei (Kreislauf-Hook): bei jeder Änderung eines Konzepts
+    # die Markdown-Datei im Konzept-Verzeichnis nachziehen und den relativen
+    # Pfad (einmalig) in data.source_files verlinken. Direkter JSON-Write
+    # statt erneutem update_objekt → keine Rekursion, kein Snapshot-Noise.
+    if obj.get("type") == "konzept":
+        try:
+            relpfad = _schreibe_konzept_datei(obj)
+            if relpfad:
+                daten = dict(obj.get("data") or {})
+                liste = [str(p) for p in (daten.get("source_files") or [])
+                         if str(p)]
+                if relpfad not in liste:
+                    liste.insert(0, relpfad)
+                    daten["source_files"] = liste
+                    obj["data"] = daten
+                    _schreibe_json(OBJEKTE_DIR / oid / "objekt.json", obj)
+                    _schreibe_renderung(obj)
+                    _aktualisiere_index(obj)
+        except Exception:  # noqa: BLE001 — Kreislauf-Hook darf Updates nie sprengen
+            logging.warning("Konzept-Datei-Sync für %s fehlgeschlagen",
+                            oid, exc_info=True)
     # Stale-Propagation (§18.14): erst NACH dem Schreiben des geänderten Objekts,
     # damit die abhängigen Objekte auf dem aktuellen Stand sind. Die
     # Markierung selbst läuft mit propagieren=False (sonst Endlosschleife).

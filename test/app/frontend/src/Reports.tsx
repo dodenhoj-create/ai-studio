@@ -608,7 +608,7 @@ export default function Reports({ workspaceId }: { workspaceId?: string }) {
         </span>
         <input
           type="text"
-          placeholder="Report suchen…"
+          placeholder="🔍 Reports filtern (lokal)"
           value={suchbegriff}
           onChange={e => setSuchbegriff(e.target.value)}
           style={{

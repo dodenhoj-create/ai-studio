@@ -286,7 +286,7 @@ export default function WorkspaceSettings({ onZurueck }: { onZurueck?: () => voi
         borderBottom: '1px solid #2a2e35',
       }}>
         <button onClick={zurueck} style={BTN}>← Zurück</button>
-        <span style={{ fontSize: 17, fontWeight: 700 }}>🌳 KI-Entwicklung</span>
+        <span style={{ fontSize: 17, fontWeight: 700 }}>🌳 Julyve AI Studio</span>
         <span style={{ fontSize: 12, color: '#6b7280' }}>Einstellungen · Workspace</span>
       </div>
 

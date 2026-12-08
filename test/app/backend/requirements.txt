@@ -51,3 +51,9 @@ fpdf2>=2.7
 # halten den Rebuild reproduzierbar.
 bandit>=1.7
 semgrep>=1.80
+
+# PQC (konzept/v009/15_quantensichere_verschluesselung.md): ML-KEM-768
+# (FIPS 203) + ML-DSA-65 (FIPS 204) via pqc-py (Rust/maturin — benoetigt
+# gcc im Image, siehe Dockerfile apt-Zeile). Fallback im Code: pyca/
+# cryptography mldsa65/mlkem768, damit App-Start nie am Paket haengt.
+pqc-py>=0.1

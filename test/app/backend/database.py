@@ -579,6 +579,17 @@ async def init_enterprise_meta() -> None:
         except Exception as e:  # noqa: BLE001 — best-effort
             logger.warning("Activity-Stream-Migration (0015) teilweise fehlge"
                            "schlagen: %s — Audit-Log ggf. nicht bereit.", e)
+    # Konzept v009 Kapitel 15 (Workspace-Invite): Migration 0024 — Invite-
+    # Lifecycle-Spalten (status, invite_expires_at, invite_token_hash,
+    # joined_at) + Rollen-CHECK um 'user'. Idempotent, best-effort.
+    _INVITE_SQL = _SQL_DIR / "0024_workspace_invite_lifecycle.sql"
+    if _INVITE_SQL.is_file():
+        try:
+            await pool.execute(_INVITE_SQL.read_text(encoding="utf-8"))
+        except Exception as e:  # noqa: BLE001 — wie 0009/0010/0011
+            logger.warning("Invite-Migration 0024 teilweise fehlgeschlagen: "
+                           "%s — Workspace-Invite-Lifecycle ggf. "
+                           "eingeschränkt.", e)
     _meta_schema_bereit = True
     logger.info("Multi-Tenant Meta-Schema geprueft/erstellt "
                 "(workspaces, memberships, api_keys, RLS FORCE, "
@@ -774,7 +785,12 @@ async def workspace_erstellen(
 async def workspace_membership_holen(
     workspace_id: str, user_id: str,
 ) -> dict | None:
-    """Aktive Membership eines Users in einem Workspace (oder None)."""
+    """Aktive Membership eines Users in einem Workspace (oder None).
+
+    Konzept v009 Kapitel 15.4: Solange der Status 'invited' ist, blockiert
+    der API-Guard jeden Zugriff auf den Workspace — nur status='active'
+    zaehlt als Mitgliedschaft.
+    """
     try:
         pool = await get_pool()
         if pool is None:
@@ -782,10 +798,12 @@ async def workspace_membership_holen(
         row = await pool.fetchrow(
             """
             SELECT role::text AS role, workspace_id::text AS workspace_id,
-                   user_id
+                   user_id, status::text AS status,
+                   id::text AS membership_id
               FROM julyve_enterprise.workspace_memberships
              WHERE workspace_id = $1::uuid AND user_id = $2
                AND revoked_at IS NULL
+               AND (status = 'active' OR status IS NULL)
             """,
             str(workspace_id), str(user_id))
         return dict(row) if row is not None else None
@@ -859,7 +877,9 @@ async def workspace_membership_revoken(
         status = await pool.execute(
             """
             UPDATE julyve_enterprise.workspace_memberships
-               SET revoked_at = now()
+               SET revoked_at = now(),
+                   status = 'revoked',
+                   invite_token_hash = NULL
              WHERE workspace_id = $1::uuid AND user_id = $2
                AND revoked_at IS NULL
             """,
@@ -1034,7 +1054,9 @@ async def workspace_membership_akzeptieren(
         status = await pool.execute(
             """
             UPDATE julyve_enterprise.workspace_memberships
-               SET accepted_at = now()
+               SET accepted_at = now(),
+                   status = 'active',
+                   joined_at = COALESCE(joined_at, now())
              WHERE workspace_id = $1::uuid AND user_id = $2
                AND revoked_at IS NULL AND accepted_at IS NULL
             """,
@@ -1513,22 +1535,25 @@ async def workspace_lifecycle_mails_sendstatus(workspace_id: str) -> list[dict]:
 async def workspace_members_auflisten(
     workspace_id: str, limit: int = 500,
 ) -> list[dict]:
-    """Aktive Mitglieder eines Workspaces (Task 3.1 + Feature 5).
+    """Mitglieder eines Workspaces inkl. Invite-Lifecycle (Konzept Kap. 15).
 
     Spalten je Zeile:
-      user_id, email, name, user_rolle (users.rolle), member_role (Membership),
-      status ('aktiv' wenn accepted_at, sonst 'eingeladen'), invited_at,
-      accepted_at, api_keys_count (aktive Keys des Users im Workspace).
+      user_id, membership_id, email, name, user_rolle (users.rolle),
+      member_role (Membership), status ('aktiv'|'eingeladen'|'abgelaufen'|
+      'widerrufen'), invited_at, accepted_at, join_at (joined_at),
+      invite_expires_at, api_keys_count (aktive Keys des Users im Workspace).
+
+    Status-Aufloesung (Konzept 15.4, Migration 0024):
+      'invited' + invite_expires_at < now  ->  'abgelaufen' (effektiv)
+    Widerrufene Zeilen (status='revoked', neuer Flow) werden mit geliefert,
+    damit das UI den roten Badge 'widerrufen' zeigen kann.
 
     Migration 0020: users.email/name sind verschluesselt — Anzeige-Felder
     werden hier (Ansicht: Mitgliederliste) entschluesselt
     (AES-256-GCM via user_pii/KMS); Fehler liefern None (Feld leer),
     damit eine unlesbare Zeile nicht die ganze Liste 500t.
-
-    HINWEIS Konzept-Drift gegen v006 §2.2 (2-stufiges RBAC: workspace_privilege
-    + eam_role): die laufende DB-Spur kennt nur die 3-Rollen-Spalte `role`
-    (0004 + 0021-Erweiterung um Delegation-Rollen). Die 8 eam_roles sind
-    Phase-3-fremd; die 2-stufige Migration folgt als eigene Karte.
+    IDM-geborene eingeladene User (nicht in users) liefern email/name =
+    None; die Router-Ebene fuellt sie per IDM-S2S-Lookup nach.
     """
     try:
         pool = await get_pool()
@@ -1537,30 +1562,52 @@ async def workspace_members_auflisten(
         rows = await pool.fetch(
             f"""
             SELECT m.user_id::text AS user_id,
+                   m.id::text AS membership_id,
                    u.email_encrypted AS email_encrypted,
                    u.name_encrypted AS name_encrypted,
                    u.rolle AS user_rolle,
                    m.role::text AS member_role,
-                   m.invited_at, m.accepted_at,
+                   m.status::text AS raw_status,
+                   m.invited_at, m.accepted_at, m.joined_at,
+                   m.invite_expires_at,
                    (SELECT COUNT(*) FROM julyve_enterprise.user_api_keys k
                      WHERE k.user_id = m.user_id
                        AND k.workspace_id = m.workspace_id
                        AND k.revoked_at IS NULL) AS api_keys_count
               FROM julyve_enterprise.workspace_memberships m
               LEFT JOIN {_USERS_TABLE_REF} u ON u.id = m.user_id
-             WHERE m.workspace_id = $1::uuid AND m.revoked_at IS NULL
+             WHERE m.workspace_id = $1::uuid
+               AND (m.revoked_at IS NULL OR m.status = 'revoked')
              ORDER BY m.role, m.invited_at
              LIMIT {int(max(1, min(1000, limit)))}
             """,
             str(workspace_id))
+        import datetime as _dt
+        jetzt = _dt.datetime.now(_dt.timezone.utc)
         out: list[dict] = []
         for r in rows:
             d = dict(r)
             d["email"] = _entschluessle_pii_wert(d.pop("email_encrypted", None))
             d["name"] = _entschluessle_pii_wert(d.pop("name_encrypted", None))
-            status = "aktiv" if d.get("accepted_at") else "eingeladen"
-            d["status"] = status
-            for feld in ("invited_at", "accepted_at"):
+            raw = str(d.get("raw_status") or "")
+            # Effektiver Status (Konzept 15.4: 72h-TTL -> abgelaufen)
+            laeuft_ab = d.get("invite_expires_at")
+            if laeuft_ab is not None and hasattr(laeuft_ab, "tzinfo"):
+                if raw == "invited" and laeuft_ab < jetzt:
+                    raw = "expired"
+            status_map = {
+                "active": "aktiv",
+                "invited": "eingeladen",
+                "expired": "abgelaufen",
+                "revoked": "widerrufen",
+                "suspended": "gesperrt",
+            }
+            if not raw:
+                # Bestand ohne 0024-Spalte (abgelaufener Sweep): ableiten
+                raw = "active" if d.get("accepted_at") else "invited"
+            d["status"] = status_map.get(raw, raw)
+            for feld in ("invited_at", "accepted_at", "joined_at",
+                         "invite_expires_at"):
                 v = d.get(feld)
                 if v and hasattr(v, "isoformat"):
                     d[feld] = v.isoformat().replace("+00:00", "Z")
@@ -1606,6 +1653,92 @@ def _blind_index_robust(email: str) -> str | None:
         return _kms.hmac_blind_index(wert, salt)
     except Exception as e:  # noqa: BLE001 — Lookup darf nie 500n
         logger.warning("Blind-Index fehlgeschlagen: %s", e)
+        return None
+
+
+# =============================================================================
+# Konzept v009 Kapitel 15 (Workspace-Invite): Mapping + Lifecycle-Helfer
+# =============================================================================
+
+async def workspace_membership_mapping_sync(
+    membership_id: str, idm_user_id: str, studio_user_id: str,
+) -> bool:
+    """IDM-UserId -> Studio-UserId (Joiner-Mapping, Konzept 15.2).
+
+    Nach der IDM-Aktivierung + Studio-Provisionierung (idm_sso) bekommt die
+    membership-Zeile die echte Studio-UserId — danach greifen alle
+    user_id-basierten RBAC-Abfragen nativ. Kollision (die Studio-UserId hat
+    bereits eine zweite Zeile im Workspace, z.B. Re-Invite) -> die
+    IDM-seitige Zeile wird als Tombstone 'revoked' belassen (Doppel-Mitgli-
+    schaft kann nicht entstehen).
+    """
+    if not membership_id or not studio_user_id:
+        return False
+    try:
+        pool = await get_pool()
+        if pool is None:
+            return False
+        async with pool.acquire() as con:
+            try:
+                row = await con.fetchrow(
+                    """
+                    UPDATE julyve_enterprise.workspace_memberships
+                       SET user_id = $3
+                     WHERE id = $1::uuid AND user_id = $2 AND status = 'active'
+                    RETURNING id::text
+                    """,
+                    str(membership_id), str(idm_user_id), str(studio_user_id))
+                return row is not None
+            except asyncpg.UniqueViolationError:
+                # Studio-UserId existiert bereits als Membership im Workspace:
+                # IDM-Zeile als Tombstone schliessen (keine Doppel-Mitgliedschaft).
+                await con.execute(
+                    """
+                    UPDATE julyve_enterprise.workspace_memberships
+                       SET status = 'revoked', revoked_at = now(),
+                           invite_token_hash = NULL
+                     WHERE id = $1::uuid AND user_id = $2 AND status = 'active'
+                    """,
+                    str(membership_id), str(idm_user_id))
+                logger.warning("Membership-Mapping: Studio-UserId %s ist "
+                               "bereits Mitglied — IDM-Zeile %s als Tombstone "
+                               "geschlossen", studio_user_id[:8],
+                               str(membership_id)[:8])
+                return False
+    except Exception as e:  # noqa: BLE001
+        logger.warning("workspace_membership_mapping_sync(%s): %s",
+                       str(membership_id)[:8], e)
+        return False
+
+
+async def workspace_membership_by_id_holen(membership_id: str) -> dict | None:
+    """Einzel-Membership via Zeilen-ID (Resend-Flow, Invite-Kontrollen)."""
+    try:
+        pool = await get_pool()
+        if pool is None:
+            return None
+        row = await pool.fetchrow(
+            """
+            SELECT id::text AS membership_id, workspace_id::text AS workspace_id,
+                   user_id, role::text AS role, status::text AS status,
+                   invited_at, accepted_at, joined_at, invite_expires_at,
+                   invited_by, revoked_at
+              FROM julyve_enterprise.workspace_memberships
+             WHERE id = $1::uuid
+            """,
+            str(membership_id))
+        if row is None:
+            return None
+        d = dict(row)
+        for feld in ("invited_at", "accepted_at", "joined_at",
+                     "invite_expires_at", "revoked_at"):
+            v = d.get(feld)
+            if v and hasattr(v, "isoformat"):
+                d[feld] = v.isoformat().replace("+00:00", "Z")
+        return d
+    except Exception as e:  # noqa: BLE001
+        logger.warning("workspace_membership_by_id_holen(%s): %s",
+                       str(membership_id)[:8], e)
         return None
 
 

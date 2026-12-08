@@ -822,3 +822,257 @@ def rotation_status() -> dict:
             "key_dir": str(KEY_DIR),
             "worker_running": bool(_ROTATION_WORKER
                                    and _ROTATION_WORKER.is_alive())}
+
+
+# ---------------------------------------------------------------------------
+# PQC hybrider Key-Exchange (konzept/v009/15, Abschnitt 6.2)
+# X25519 + ML-KEM-768 Envelope fuer User-DEKs - 'Harvest Now, Decrypt
+# Later'-Schutz auf der KMS-Transportschicht. PoC (Phase 1 Hybrid):
+# das User-DEK wird auf dem Hybrid-Kanal transportiert und landet
+# klassisch KEK-versiegelt in user_keys.
+# ---------------------------------------------------------------------------
+
+PQC_KEY_EXCHANGE_FILE = KEY_DIR / "pqc_key_exchange.json"
+PQC_HYBRID_CONTEXT_PREFIX = b"julyve-v009-hybrid-kek-v1"
+
+_PQC_HYBRID_KEYS: dict | None = None
+_PQC_HYBRID_LOCK = threading.RLock()
+
+
+def _hybrid_keys_ladbar() -> bool:
+    try:
+        _pqc_hybrid_keys()
+        return True
+    except Exception:  # noqa: BLE001 - Status-Helper darf nicht werfen
+        return False
+
+
+def _pqc_hybrid_keys() -> dict:
+    """Statische KMS-Keys fuer den hybriden Kanal (laden oder erzeugen).
+
+    Persistiert in ``KEY_DIR/pqc_key_exchange.json``: Private Haelften
+    (X25519-Skalar, ML-KEM-768-Decapsulation-Key) sind KEK-versiegelt,
+    oeffentliche Haelften im Klartext (Pubkey-Material ist kein Secret).
+    Cross-Process-Scripting-Kette: O_EXCL + atomar (Multi-Worker-Pitfall,
+    cert_manager-Muster).
+    """
+    from .pqc import es256 as _unused_es256  # noqa: F401 - Import-Klarheit
+    from .pqc import ml_kem_768
+    from cryptography.hazmat.primitives.asymmetric import x25519
+
+    global _PQC_HYBRID_KEYS
+    with _PQC_HYBRID_LOCK:
+        if _PQC_HYBRID_KEYS is not None:
+            return _PQC_HYBRID_KEYS
+        from .internal_ca import prozess_sperre, schreibe_atomar
+        KEY_DIR.mkdir(parents=True, exist_ok=True)
+        with prozess_sperre(KEY_DIR / ".pqc_hybrid_sperre", warte_s=30.0):
+            if PQC_KEY_EXCHANGE_FILE.exists():
+                try:
+                    blob = json.loads(PQC_KEY_EXCHANGE_FILE.read_text(
+                        encoding="utf-8"))
+                    keys = {
+                        "x25519_sk": decrypt_with_kek(blob["x25519_sk_env"]),
+                        "x25519_pub": _unb64(blob["x25519_pub"]),
+                        "mlkem_sk": decrypt_with_kek(blob["mlkem_sk_env"]),
+                        "mlkem_pub": _unb64(blob["mlkem_pub"]),
+                        "created_at": blob.get("created_at"),
+                    }
+                    # Plausibilitaet (Decapsulation-Key muss zum EK passen)
+                    ct, ss = ml_kem_768.encapsulate(keys["mlkem_pub"])
+                    if ml_kem_768.decapsulate(keys["mlkem_sk"], ct) != ss:
+                        raise KmsError("ML-KEM-Paar inkonsistent")
+                    _PQC_HYBRID_KEYS = keys
+                    return keys
+                except Exception as error:  # noqa: BLE001 - regenerieren
+                    log.warning("KMS-PQC: Hybrid-Key-Datei defekt, "
+                                "Regeneration: %s", error)
+                    try:
+                        PQC_KEY_EXCHANGE_FILE.unlink()
+                    except OSError:
+                        pass
+            x_priv = x25519.X25519PrivateKey.generate()
+            x_pub = x_priv.public_key().public_bytes_raw()
+            mlkem_sk, mlkem_pub = ml_kem_768.keygen()
+            eintrag = {
+                "algorithm": "X25519 + ML-KEM-768 (FIPS 203, hybride "
+                             "Phase 1)",
+                "x25519_pub": _b64(x_pub),
+                "x25519_sk_env": encrypt_with_kek(x_priv.private_bytes_raw()),
+                "mlkem_pub": _b64(mlkem_pub),
+                "mlkem_sk_env": encrypt_with_kek(mlkem_sk),
+                "created_at": _now_iso(),
+            }
+            schreibe_atomar(PQC_KEY_EXCHANGE_FILE,
+                            json.dumps(eintrag, indent=2),
+                            encoding="utf-8", modus=0o600)
+            log.info("KMS-PQC: hybride Key-Exchange-Keys erzeugt (%s)",
+                     PQC_KEY_EXCHANGE_FILE)
+            _PQC_HYBRID_KEYS = {
+                "x25519_sk": x_priv.private_bytes_raw(),
+                "x25519_pub": x_pub,
+                "mlkem_sk": mlkem_sk,
+                "mlkem_pub": mlkem_pub,
+                "created_at": eintrag["created_at"],
+            }
+            return _PQC_HYBRID_KEYS
+
+
+def _hybrid_hkdf_kek(ss_classic: bytes, ss_pqc: bytes, hkdf_salt: bytes,
+                     ephemeral_pub: bytes, mlkem_ciphertext: bytes) -> bytes:
+    """HKDF-SHA256 ueber beide Shared Secrets + Context-Binding (6.2)."""
+    from .pqc import hkdf_sha256
+    context_info = PQC_HYBRID_CONTEXT_PREFIX + ephemeral_pub \
+        + mlkem_ciphertext
+    return hkdf_sha256.derive(ikm=ss_classic + ss_pqc, salt=hkdf_salt,
+                              info=context_info, length=KEK_BYTES)
+
+
+class QuantumSafeKMSClient:
+    """Hybrides Key-Wrapping (X25519 + ML-KEM-768) fuer User-DEKs
+    (Crypto-Shredding) - Abschnitt 6.2.
+
+    Wird von Clientseite genutzt, um ein frisch erzeugtes User-DEK
+    quantensicher an das KMS zu transportieren. Wrap verhindert
+    'Harvest Now, Decrypt Later' auf der KMS-Transportschicht: Wer den
+    Tunnel heute abhoert, kann mit Quantencomputer nur die klassische
+    X25519-Haelfte brechen - die ML-KEM-Haelfte (FIPS 203) bleibt.
+    """
+
+    def encapsulate_user_dek(self, kms_x25519_pub: bytes,
+                             kms_mlkem_pub: bytes) -> dict:
+        from .pqc import ml_kem_768
+        from cryptography.hazmat.primitives.asymmetric import x25519
+
+        # 1. Klassischer ECDH Key-Exchange (X25519)
+        ephemeral_priv = x25519.X25519PrivateKey.generate()
+        ephemeral_pub = ephemeral_priv.public_key().public_bytes_raw()
+        peer_pub = x25519.X25519PublicKey.from_public_bytes(
+            bytes(kms_x25519_pub))
+        ss_classic = ephemeral_priv.exchange(peer_pub)
+
+        # 2. Post-Quantum KEM (FIPS 203: ML-KEM-768)
+        mlkem_ciphertext, ss_pqc = ml_kem_768.encapsulate(bytes(kms_mlkem_pub))
+
+        # 3. Hybride Key-Derivation (HKDF-SHA256, Context-Binding gegen
+        #    Cross-Protocol-Attacken)
+        hkdf_salt = os.urandom(32)
+        kek = _hybrid_hkdf_kek(ss_classic, ss_pqc, hkdf_salt, ephemeral_pub,
+                               mlkem_ciphertext)
+
+        # 4. User-DEK generieren und auf dem Hybrid-KEK wrappen
+        user_dek = os.urandom(DEK_BYTES)
+        from .pqc import aes_256_gcm
+        nonce, wrapped_dek, tag = aes_256_gcm.encrypt(kek, user_dek)
+
+        return {
+            "wrapped_dek": wrapped_dek,
+            "nonce": nonce,
+            "tag": tag,
+            # WICHTIG: hkdf_salt gehoert zur Encapsulation, nicht zum KEK -
+            # muss mit dem Transport auf die KMS-Seite uebergeben werden.
+            "hkdf_salt": hkdf_salt,
+            "x25519_ephemeral_pub": ephemeral_pub,
+            "mlkem_ciphertext": mlkem_ciphertext,
+            "alg": "X25519+ML-KEM-768 | HKDF-SHA256 | AES-256-GCM",
+        }
+
+
+def pqc_kms_public_keys() -> dict:
+    """Oeffentliche Encapsulation-Keys des KMS (fuer Clients, kein Secret)."""
+    keys = _pqc_hybrid_keys()
+    return {"x25519_pub": keys["x25519_pub"], "mlkem_pub": keys["mlkem_pub"],
+            "created_at": keys.get("created_at")}
+
+
+def pqc_kms_recover_user_dek(transport: dict) -> bytes:
+    """KMS-Seite: Hybrid-Transport oeffnen und das User-DEK zurueckgeben.
+
+    Decapsuiert BEIDE Shared Secrets mit den statischen KMS-Keys
+    (X25519-Skalar + ML-KEM-768-Decapsulation-Key), leitet wie beim
+    Encapsulation denselben Hybrid-KEK ab (Context-Binding aus den
+    Transportfeldern) und oeffnet das AES-256-GCM-Envelope.
+    """
+    from .pqc import ml_kem_768
+    from cryptography.hazmat.primitives.asymmetric import x25519
+    try:
+        required = ("wrapped_dek", "nonce", "tag", "hkdf_salt",
+                    "x25519_ephemeral_pub", "mlkem_ciphertext")
+        raw = {feld: transport.get(feld) for feld in required}
+        if any(raw[feld] in (None, "") for feld in required):
+            fehlend = [f for f, v in raw.items() if v in (None, "")]
+            raise KmsError(f"Hybrid-Transport unvollständig: {fehlend}")
+        keys = _pqc_hybrid_keys()
+        x_priv = x25519.X25519PrivateKey.from_private_bytes(
+            keys["x25519_sk"])
+        peer_pub = x25519.X25519PublicKey.from_public_bytes(
+            bytes(raw["x25519_ephemeral_pub"]))
+        ss_classic = x_priv.exchange(peer_pub)
+        ss_pqc = ml_kem_768.decapsulate(keys["mlkem_sk"],
+                                        bytes(raw["mlkem_ciphertext"]))
+        kek = _hybrid_hkdf_kek(ss_classic, ss_pqc, bytes(raw["hkdf_salt"]),
+                               bytes(raw["x25519_ephemeral_pub"]),
+                               bytes(raw["mlkem_ciphertext"]))
+        from .pqc import aes_256_gcm
+        return aes_256_gcm.decrypt(kek, bytes(raw["nonce"]),
+                                   bytes(raw["wrapped_dek"]),
+                                   bytes(raw["tag"]))
+    except KmsError:
+        raise
+    except Exception as error:
+        raise KmsError(f"Hybrid-Transport oeffnen fehlgeschlagen: {error}")
+
+
+def pqc_kms_wrap_user_dek(dek: bytes | None = None) -> dict:
+    """PoC-Durchlauf: hybrid kapseln -> KMS-seitig oeffnen -> klassisch
+    mit dem KEK versiegeln (Envelope-Format von user_keys).
+
+    Returns: {'transport': ..., 'classical_envelope': 'v<n>:...',
+              'dek_sha256': ..., 'kek_version': n} - das User-DEK selbst
+    wird NICHT zurueckgegeben (verlaesst den Pfad niemals).
+    """
+    keys = _pqc_hybrid_keys()
+    transport = QuantumSafeKMSClient().encapsulate_user_dek(
+        keys["x25519_pub"], keys["mlkem_pub"])
+    user_dek = pqc_kms_recover_user_dek(transport)
+    envelope = encrypt_with_kek(user_dek)
+    eintrag = log_event(
+        "system-kms", "system:kms",
+        "compliance.pqc_hybrid_key_wrap",
+        {"algorithm": "X25519+ML-KEM-768 (FIPS 203) hybrid Phase 1",
+         "mlkem_ciphertext_len": len(transport["mlkem_ciphertext"]),
+         "dek_wrapped_hybrid": True, "store_envelope_version":
+             int(envelope.split(":", 1)[0][1:])},
+        severity="info")
+    return {
+        "transport": {k: v for k, v in transport.items() if k != "alg"},
+        "transport_alg": transport["alg"],
+        "classical_envelope": envelope,
+        "kek_version": active_kek_version(),
+        "dek_sha256": hashlib.sha256(user_dek).hexdigest(),
+        "audit_event": eintrag.get("id"),
+    }
+
+
+def active_kek_version() -> int:
+    """Aktive KEK-Version (auch von PQC-Status-Nutzern gebraucht)."""
+    return _provider().active_version()
+
+
+def pqc_kms_status() -> dict:
+    """Status fuer GET /api/pqc/status (kein Key-Material)."""
+    status = {"algorithm": "X25519 + ML-KEM-768 (FIPS 203), hybrid Phase 1"}
+    try:
+        from .pqc import PQC_PY_AVAILABLE
+        status["library"] = "pqc-py" if PQC_PY_AVAILABLE \
+            else "pyca/cryptography"
+        keys = _pqc_hybrid_keys()
+        status["available"] = True
+        status["keys_present"] = True
+        status["created_at"] = keys.get("created_at")
+        status["kek_version"] = active_kek_version()
+    except Exception as error:  # noqa: BLE001 - Status darf nicht werfen
+        status["available"] = False
+        status["keys_present"] = False
+        status["error"] = f"{type(error).__name__}: {error}"
+    return status

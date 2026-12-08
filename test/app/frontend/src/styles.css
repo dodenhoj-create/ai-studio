@@ -212,6 +212,34 @@ html, body { overflow-x: hidden; }
 .spin { display: inline-block; animation: spin 1.6s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
+/* ============================================================
+   React Flow Panels im Dark-Theme (Dogfood F8).
+   Die xyflow-Defaults rendern die Controls unten links als WEISSES,
+   vertikales Rechteck (~40x120px) auf dunklem Canvas — im Dark-Layout
+   wirkt das wie ein leeres Artefakt. Hier wird das Panel dunkel gestylt
+   (gilt für LandscapeExplorer UND den AI-Studio-Canvas).
+   ============================================================ */
+.react-flow__controls {
+  background: #1b1e25;
+  border: 1px solid #2a2e35;
+  border-radius: 6px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .4);
+  overflow: hidden;
+}
+.react-flow__controls-button {
+  background: #1b1e25;
+  border-bottom: 1px solid #2a2e35;
+  color: #9aa0a6;
+}
+.react-flow__controls-button:last-child { border-bottom: none; }
+.react-flow__controls-button:hover { background: #23262c; }
+.react-flow__controls-button svg { fill: #9aa0a6; }
+.react-flow__minimap {
+  background: #1b1e25;
+  border: 1px solid #2a2e35;
+  border-radius: 6px;
+}
+
 @media (max-width: 900px) {
   /* Vier Tabs: Label darf nicht umbrechen */
   .mobile-tabs .mobile-tab-btn span:last-child {

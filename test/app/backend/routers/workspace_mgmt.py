@@ -64,6 +64,133 @@ ROLLEN_DELEGATION = (
 ROLLEN_DELEGATION_SETZBAR = ("admin", "compliance_officer", "developer",
                              "viewer", "member")
 
+# ============================================================ Konzept v009
+# Kapitel 15: Workspace-Invite (JML-Join-Delegation an das IDM).
+# Entscheidungstabelle R-01..R-11 (Konzept 15.3, Gemini-Validierung):
+#   R-01..R-03  owner -> viewer/user/admin : 201 JML_INVITE_CREATED
+#   R-04        target 'owner' + owner-Caller      : 422 ERR_INVITE_OWNER_FORBIDDEN
+#                 (Owner-Transfer ist ein eigenstaetlicher Vorgang)
+#   R-05..R-07  admin -> viewer/user/admin : 201 JML_INVITE_CREATED
+#   R-08        target 'owner' + Nicht-Owner-Caller : 403 ERR_PRIVILEGE_ESCALATION
+#   R-09/R-10   caller user/viewer (jede Ziel-Rolle) : 403 ERR_INSUFFICIENT_ROLE
+#   R-11        Invite in Public WS : 403 ERR_PUBLIC_WS_READONLY
+#                 (Ausnahme: SysAdmin = global admin)
+ROLLEN_HIERARCHIE = {"viewer": 10, "user": 20, "admin": 30, "owner": 40}
+_INVITIERBARE_ZIELROLLEN = ("viewer", "user", "admin")
+
+# Rate-Limits (Konzept 15.8.4): 20 Einladungen/h pro Workspace,
+# 3 Resend/24h pro Membership. In-Memory Sliding-Window (Test-Stack,
+# ohne Redis; Redis-Austausch folgt mit dem Queue-Backplane).
+_INVITE_RL: dict[str, list[float]] = {}
+_RESEND_RL: dict[str, list[float]] = {}
+
+
+def _rate_limit(speicher: dict, schluessel: str, anzahl: int,
+                sekunden: float) -> None:
+    import time as _time
+    jetzt = _time.time()
+    liste = [t for t in speicher.get(schluessel, []) if jetzt - t < sekunden]
+    if len(liste) >= anzahl:
+        speicher[schluessel] = liste
+        verbleib = max(1, int(sekunden - (jetzt - liste[0])))
+        raise HTTPException(
+            429, f"ERR_RATE_LIMITED (max. {anzahl} pro "
+                 f"{int(sekunden // 3600) or 1}h — Retry-After {verbleib}s)",
+            headers={"Retry-After": str(verbleib)})
+    liste.append(jetzt)
+    speicher[schluessel] = liste
+    if len(speicher) > 5000:
+        speicher.clear()
+        speicher[schluessel] = liste
+
+
+def _caller_invite_rolle(info: dict, membership: dict | None,
+                         aktueller: dict) -> str:
+    """Caller-Rolle im Invite-Sinne (Konzept-Modell owner/admin/user/viewer):
+    owner = Workspace-Owner; global admin (SysAdmin) = owner-Level;
+    Membership 'admin' = admin; 'viewer' = viewer; sonstige Delegations-
+    Rollen (compliance_officer/developer/member/'user') = user-Tier."""
+    if str(info.get("owner_user_id") or "") == str(aktueller.get("id") or ""):
+        return "owner"
+    if str(aktueller.get("rolle") or "") == "admin":
+        return "owner"  # SysAdmin (R-11-Ausnahme)
+    rolle = str((membership or {}).get("role") or "")
+    if rolle == "admin":
+        return "admin"
+    if rolle == "viewer":
+        return "viewer"
+    return "user"  # member/compliance_officer/developer/'user'
+
+
+async def _pruefe_invite_zugriff(
+    info: dict,
+    aktueller: dict,
+    zielrolle: str,
+) -> str:
+    """RBAC-Entscheidungstabellen-Funktion (R-01..R-11, Konzept 15.3).
+
+    Returns die Caller-Rolle (owner/admin) — wirft HTTPException fuer
+    alle Verweigerungsfaelle.
+    """
+    membership = await _meine_membership(
+        str(info.get("id") or ""), str(aktueller.get("id") or ""))
+    caller = _caller_invite_rolle(info, membership, aktueller)
+    zielrolle = ("user" if zielrolle == "member" else zielrolle)
+    if zielrolle not in _INVITIERBARE_ZIELROLLEN:
+        if zielrolle == "owner":
+            # R-04/R-08: Die Owner-Rolle ist beim Invite gesperrt (Transfer
+            # ist ein eigenstaetlicher Vorgang fuer eine bestehendes aktives
+            # Mitglied). Status-Code differiert nach Caller (Gemini-Note).
+            if caller == "owner":
+                raise HTTPException(
+                    422, "ERR_INVITE_OWNER_FORBIDDEN - die Owner-Rolle kann "
+                         "nicht per Einladung vergeben werden "
+                         "(expliziter Ownership-Transfer erforderlich)")
+            raise HTTPException(
+                403, "ERR_PRIVILEGE_ESCALATION - Rolle 'owner' ist nur "
+                     "per Ownership-Transfer durch einen bestehenden "
+                     "Owner uebertragbar")
+        raise HTTPException(422, f"Ungültige Ziel-Rolle: {zielrolle}")
+    if str(info.get("tier") or "") == "public" \
+            and str(aktueller.get("rolle") or "") != "admin":
+        # R-11: Public WS read-only (Ausnahme SysAdmin) — VOR der Hierarchie-
+        # Pruefung, damit auch Nicht-Mitglieder den R-11-Code erhalten.
+        raise HTTPException(
+            403, "ERR_PUBLIC_WS_READONLY - in den Public Workspace kann "
+                 "nicht eingeladen werden")
+    if ROLLEN_HIERARCHIE.get(caller, 0) < ROLLEN_HIERARCHIE["admin"]:
+        # R-09/R-10: user-/viewer-tier darf nicht einladen.
+        raise HTTPException(
+            403, "ERR_INSUFFICIENT_ROLE - nur Workspace-Owner/Admin "
+                 "duerfen Mitglieder einladen")
+    return caller
+
+
+async def _fuelle_pii_aus_idm(members: list[dict]) -> None:
+    """IDM-geborene eingeladene User (keine users-Zeile) mit email/name
+    aus dem IDM nachfuellen (S2S-Lookup; Entschluesselung NUR im IDM,
+    KMS-Boundary)."""
+    ohne_pii = [str(m.get("user_id")) for m in members
+                if not m.get("email")]
+    if not ohne_pii:
+        return
+    try:
+        from .idm_invite import _idm_forward, _kann_idm
+        if not _kann_idm():
+            return
+        ergebnis = await _idm_forward(
+            "POST", "/api/users/jml/lookup", payload={"ids": ohne_pii[:200]})
+        eintraege = {str(e.get("id")): e
+                     for e in (ergebnis or {}).get("entries") or []}
+        for m in members:
+            e = eintraege.get(str(m.get("user_id")))
+            if e:
+                m["email"] = m.get("email") or e.get("email") or None
+                m["name"] = m.get("name") or e.get("name") or None
+                m["idm_user"] = True
+    except Exception as e:  # noqa: BLE001 — Anzeige-Zusatz darf nie 500n
+        logger.warning("IDM-PII-Nachfuellung fehlgeschlagen: %s", e)
+
 _EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 
 
@@ -363,8 +490,11 @@ async def get_members(
     if pool is not None:
         async with pool.acquire() as con:
             namen = await _user_anzeigenamen(con, [m.get("user_id") for m in members])
+    # IDM-geborene eingeladene User (Kap. 15): email/name via IDM-Lookup.
+    await _fuelle_pii_aus_idm(members)
     for m in members:
-        m["display_name"] = namen.get(str(m.get("user_id") or "")) or m.get("name")
+        m["display_name"] = namen.get(str(m.get("user_id")) or "") \
+            or m.get("name")
     return {"members": members, "anzahl": len(members)}
 
 
@@ -414,8 +544,15 @@ async def get_members_mit_rolle(
     if pool is not None:
         async with pool.acquire() as con:
             namen = await _user_anzeigenamen(con, [m.get("user_id") for m in members])
+    # IDM-geborene eingeladene User (keine users-Zeile) mit email/name
+    # aus dem IDM nachfuellen (KMS-Boundary: Entschluesselung nur im IDM) —
+    # VOR der display_name-Auflösung, damit IDM-Namen sichtbar sind.
+    await _fuelle_pii_aus_idm(members)
     for m in members:
-        m["display_name"] = namen.get(str(m.get("user_id") or "")) or m.get("name")
+        m["display_name"] = namen.get(str(m.get("user_id")) or "") \
+            or m.get("name")
+    meine_memb = await _meine_membership(workspace_id, user_id)
+    meine_rolle = _caller_invite_rolle(info, meine_memb, aktueller)
     logger.info("Workspace-Members (Delegation-View): ws=%s durch=%s (n=%d)",
                 workspace_id[:8], user_id[:8] or "-", len(members))
     return {
@@ -423,6 +560,8 @@ async def get_members_mit_rolle(
         "workspace_name": info.get("name"),
         "owner_user_id": owner_id,
         "ist_owner": owner_id == user_id,
+        "meine_rolle": meine_rolle,
+        "kann_einladen": meine_rolle in ("owner", "admin"),
         "rollen": list(ROLLEN_DELEGATION),
         "members": members,
         "anzahl": len(members),
@@ -566,6 +705,158 @@ async def post_invite(
                 workspace_id[:8], email[:3], anfrage.role,
                 str(aktueller.get("id"))[:8])
     return ergebnis
+
+
+# ------------------------------------------------------------ Kapitel 15:
+# Invite-Endpunkte mit voller RBAC-Entscheidungstabelle + IDM-Delegation.
+
+
+class WorkspaceInviteV2Anfrage(BaseModel):
+    """POST /api/workspaces/{id}/members/invite (Konzept 15.7.2)."""
+    email: str
+    name: str | None = Field(None, max_length=120)
+    role: str = "viewer"          # viewer (Default, AD-v009-16) | user | admin
+
+
+@router.post("/{workspace_id}/members/invite", status_code=201)
+async def post_members_invite(
+    workspace_id: str,
+    anfrage: WorkspaceInviteV2Anfrage,
+    aktueller: dict = Depends(get_current_user),
+) -> dict:
+    """Mitglied einladen (JML-Join-Delegation an das IDM, Konzept 15.2).
+
+    RBAC R-01..R-11 via _pruefe_invite_zugriff(); danach S2S-Call an
+    POST /api/users/jml/join-invite (X-Idm-Service-Key) — das IDM ist die
+    KMS-Hoheit: es versiegelt email/name (AES-256-GCM) und erzeugt ggf.
+    den invited-User; das Studio-Backend haelt den KMS-PII-Key nicht und
+    schreibt NIE users.
+    """
+    workspace_id = _ws_id_validieren(workspace_id)
+    email = (anfrage.email or "").strip().lower()
+    if not _EMAIL_RE.fullmatch(email):
+        raise HTTPException(422, "Ungültige E-Mail-Adresse")
+    name = (anfrage.name or "").strip() or None
+    rolle = ("user" if anfrage.role == "member" else anfrage.role)
+    if rolle not in _INVITIERBARE_ZIELROLLEN and rolle != "owner":
+        rolle = "viewer"  # Striktes Default (AD-v009-16): nichts Ungültiges
+    if await database.get_pool() is None:
+        raise HTTPException(501, "Workspace-Verwaltung erfordert PostgreSQL")
+
+    info = await _ws_laden(workspace_id)
+    await _pruefe_invite_zugriff(info, aktueller, rolle)
+
+    _rate_limit(_INVITE_RL, f"ws:{workspace_id}", 20, 3600)
+
+    try:
+        from .idm_invite import _idm_forward
+        idm_ergebnis = await _idm_forward(
+            "POST", "/api/users/jml/join-invite", payload={
+                "email": email,
+                "name": name,
+                "ws_id": workspace_id,
+                "role": rolle,
+                "invited_by": str(aktueller.get("id") or "") or None,
+                "inviter_name": str(aktueller.get("name") or "Julyve AI Studio"),
+            })
+    except HTTPException as e:
+        # IDM-4xx (suspended/duplikat/domain) 1:1 durchreichen.
+        raise HTTPException(e.status_code, e.detail) from e
+
+    audit_log.log_event(
+        workspace_id, str(aktueller.get("id")), "workspace.invite_created",
+        {"member_id": idm_ergebnis.get("membership_id"),
+         "role": rolle, "target_user_id": idm_ergebnis.get("user_id"),
+         "pfad": idm_ergebnis.get("pfad")}, severity="info")
+    logger.info("WS-Invite (Kap.15): ws=%s member=%s role=%s pfad=%s durch=%s",
+                workspace_id[:8], str(idm_ergebnis.get("membership_id"))[:8],
+                rolle, idm_ergebnis.get("pfad"), str(aktueller.get("id"))[:8])
+    return {
+        "membership_id": idm_ergebnis.get("membership_id"),
+        "user_id": idm_ergebnis.get("user_id"),
+        "workspace_id": workspace_id,
+        "email": email,
+        "name": name,
+        "role": idm_ergebnis.get("role") or rolle,
+        "status": "invited",
+        "invited_at": idm_ergebnis.get("invited_at"),
+        "invite_expires_at": idm_ergebnis.get("invite_expires_at"),
+        "joined_at": None,
+        "pfad": idm_ergebnis.get("pfad"),
+        "mail_queue_id": idm_ergebnis.get("mail_queue_id"),
+    }
+
+
+@router.post("/{workspace_id}/members/{member_id}/resend-invite")
+async def post_members_resend_invite(
+    workspace_id: str,
+    member_id: str,
+    aktueller: dict = Depends(get_current_user),
+) -> dict:
+    """Erneutes Senden einer Einladung (Konzept 15.7.2/R-05..R-07 'Resend').
+
+    Nur fuer Members im Status invited/expired; erzeugt einen frischen
+    72h-Token (IDM) und versendet die E-Mail erneut. Rate-Limit: max. 3
+    pro 24h pro Membership (Konzept 15.8.4).
+    """
+    workspace_id = _ws_id_validieren(workspace_id)
+    if await database.get_pool() is None:
+        raise HTTPException(501, "Workspace-Verwaltung erfordert PostgreSQL")
+    info = await _ws_laden(workspace_id)
+    await _pruefe_invite_zugriff(info, aktueller, "viewer")
+
+    membership = await database.workspace_membership_by_id_holen(member_id)
+    if membership is None or str(membership.get("workspace_id")) != workspace_id:
+        raise HTTPException(404, "Membership nicht gefunden")
+    status = str(membership.get("status") or "")
+    if status not in ("invited", "expired"):
+        raise HTTPException(
+            409, f"ERR_NO_PENDING_INVITE (Status: {status})")
+
+    _rate_limit(_RESEND_RL, f"member:{member_id}", 3, 86400)
+
+    email = None
+    try:
+        from .idm_invite import _idm_forward
+        lookup = await _idm_forward(
+            "POST", "/api/users/jml/lookup", payload={"ids": [membership.get("user_id")]})
+        eintraege = (lookup or {}).get("entries") or []
+        email = (eintraege[0].get("email") if eintraege else None)
+        if not email:
+            # Studio-seitiger Bestand (Pfad B ohne IDM-Zeile): verschluesselte
+            # Anzeige-Email aus users per bidx — hier ohne KMS-Zugriff nicht
+            # moeglich; der Client-Einladungspfad hat die Email im Kontext.
+            email = str(aktueller.get("email") or "") or None
+    except HTTPException:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"IDM-Lookup fehlgeschlagen: {e}") from e
+    if not email:
+        raise HTTPException(
+            409, "ERR_RESEND_EMAIL_UNKNOWN — E-Mail der Membership unbekannt")
+
+    idm_ergebnis = await _idm_forward(
+        "POST", "/api/users/jml/join-invite", payload={
+            "email": email,
+            "ws_id": workspace_id,
+            "role": membership.get("role") or "viewer",
+            "invited_by": str(aktueller.get("id") or "") or None,
+            "inviter_name": str(aktueller.get("name") or "Julyve AI Studio"),
+        })
+    audit_log.log_event(
+        workspace_id, str(aktueller.get("id")), "workspace.invite_resent",
+        {"member_id": member_id,
+         "new_expire": idm_ergebnis.get("invite_expires_at")
+         }, severity="info")
+    logger.info("WS-Invite-Resend: ws=%s member=%s durch=%s",
+                workspace_id[:8], member_id[:8], str(aktueller.get("id"))[:8])
+    return {
+        "status": "invited",
+        "membership_id": idm_ergebnis.get("membership_id") or member_id,
+        "user_id": idm_ergebnis.get("user_id") or membership.get("user_id"),
+        "invite_expires_at": idm_ergebnis.get("invite_expires_at"),
+        "mail_queue_id": idm_ergebnis.get("mail_queue_id"),
+    }
 
 
 @router.post("/{workspace_id}/einladung/annehmen")

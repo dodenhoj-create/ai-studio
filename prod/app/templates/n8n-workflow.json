@@ -1,0 +1,152 @@
+{
+  "id": "n8n-workflow",
+  "name": "n8n Workflow",
+  "version": 2,
+  "beschreibung": "n8n-Automatisierung (Self-hosted) mit persistenter SQLite-Datenbank, Basic-Auth und verschluesseltem Credential-Key. Startpunkt fuer Integrations- und Automatisierungs-Projekte.",
+  "typen": ["idee", "konzept", "design", "prozess", "entscheidungstabelle", "datenmodell", "modul", "code", "test", "attribut"],
+  "baum": {
+    "type": "idee",
+    "title": "n8n Workflow ({{projekt}})",
+    "beschreibung": "n8n-Instanz als Self-hosted Automatisierungsschicht: Webhook-Trigger, Zeitplaene und App-Integrationen werden als Workflows im n8n-Editor gebaut. Die App selbst schreibt keinen Ausfuehrungscode — sie beschreibt die Workflows.",
+    "data": {
+      "herkunft": "template",
+      "loesung": "n8n (Self-hosted)"
+    },
+    "kinder": [
+      {
+        "type": "konzept",
+        "title": "Automatisierungskonzept ({{projekt}})",
+        "beschreibung": "Event-getriebene Automatisierung: Webhooks, Zeitplaene und manuelle Ausloeser starten Workflows. Persistenz via SQLite, Credentials verschluesselt.",
+        "data": {
+          "herkunft": "template",
+          "bestandteile": [
+            "n8n-App (Port 5678)",
+            "Persistenz via SQLite-Volume (/home/node/.n8n)",
+            "Basic-Auth (N8N_BASIC_AUTH_USER/PASSWORD)",
+            "Credential-Verschluesselung (N8N_ENCRYPTION_KEY)"
+          ]
+        },
+        "kinder": [
+          {
+            "type": "entscheidungstabelle",
+            "title": "Trigger-Regeln (webhook, schedule, manual)",
+            "beschreibung": "Wie werden Workflows ausgeloest? Webhook sofort, Schedule nach Zeitplan, Manual auf Knopfdruck.",
+            "data": {
+              "herkunft": "template",
+              "bedingungen": [
+                {"name": "trigger", "werte": ["webhook", "schedule", "manual"]}
+              ],
+              "aktionen": [
+                {"name": "start", "werte": ["sofort", "zeitplan", "manuell"]}
+              ],
+              "regeln": [
+                {"id": "R1", "bedingungen": {"trigger": "webhook"}, "aktionen": {"start": "sofort"}},
+                {"id": "R2", "bedingungen": {"trigger": "schedule"}, "aktionen": {"start": "zeitplan"}},
+                {"id": "R3", "bedingungen": {"trigger": "manual"}, "aktionen": {"start": "manuell"}}
+              ],
+              "else_aktion": {"start": "manuell"}
+            },
+            "kinder": [
+              {
+                "type": "test",
+                "title": "Test Trigger-Regeln",
+                "beschreibung": "Testet die drei Trigger-Arten: Webhook, Schedule, Manual.",
+                "data": {
+                  "herkunft": "template",
+                  "testfaelle": 3
+                }
+              }
+            ]
+          },
+          {
+            "type": "datenmodell",
+            "title": "SQLite-Schema (n8n)",
+            "beschreibung": "n8n-interne SQLite-Datenbank: Workflows, Executions, Credentials. Wird von n8n selbst verwaltet.",
+            "data": {
+              "herkunft": "template",
+              "tabelle": "workflows",
+              "felder": [
+                {"name": "id", "typ": "text", "schluessel": "primary"},
+                {"name": "name", "typ": "text", "nullable": false},
+                {"name": "active", "typ": "boolean", "default": "false"},
+                {"name": "nodes", "typ": "json"},
+                {"name": "created_at", "typ": "timestamptz", "default": "now()"}
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "type": "design",
+        "title": "Architektur (n8n)",
+        "beschreibung": "Ein-Container-Architektur: n8n App mit internem SQLite. Persistenz ueber benanntes Volume. Basic-Auth fuer Zugriff.",
+        "data": {
+          "herkunft": "template",
+          "schichten": ["n8n App (Node.js)", "SQLite (intern)", "Docker Volume"],
+          "entscheidungen": [
+            "SQLite statt PostgreSQL — kein zweiter Container noetig",
+            "Basic-Auth schuetzt die Admin-Oberflaeche",
+            "Encryption-Key muss stabil bleiben"
+          ]
+        },
+        "kinder": [
+          {
+            "type": "modul",
+            "title": "Automatisierung ({{projekt}})",
+            "beschreibung": "n8n-Instanz als Self-hosted Automatisierungsschicht: Webhook-Trigger, Zeitplaene und App-Integrationen werden als Workflows im n8n-Editor gebaut. Die App selbst schreibt keinen Ausfuehrungscode — sie beschreibt die Workflows.",
+            "data": {
+              "herkunft": "template",
+              "sprache": "yaml",
+              "bestandteile": [
+                "n8n-App (Port 5678)",
+                "Persistenz via SQLite-Volume (/home/node/.n8n)",
+                "Basic-Auth (N8N_BASIC_AUTH_USER/PASSWORD)",
+                "Credential-Verschluesselung (N8N_ENCRYPTION_KEY)"
+              ]
+            },
+            "kinder": [
+              {
+                "type": "code",
+                "title": "docker-compose.yml",
+                "beschreibung": "n8n nach Docker Build Standard (§18.12.2): festes Image-Tag, restart unless-stopped, HTTP-Healthcheck, benanntes Volume fuer die Workflows, json-file-Log-Rotation.",
+                "data": {
+                  "sprache": "yaml",
+                  "herkunft": "template",
+                  "status": "generiert",
+                  "code": "services:\n  {{slug}}-n8n:\n    image: n8nio/n8n:1.64.3\n    restart: unless-stopped\n    environment:\n      N8N_HOST: \"${N8N_HOST}\"\n      N8N_PORT: \"5678\"\n      N8N_PROTOCOL: \"${N8N_PROTOCOL:-http}\"\n      WEBHOOK_URL: \"${N8N_PROTOCOL:-http}://${N8N_HOST}\"\n      N8N_BASIC_AUTH_ACTIVE: \"true\"\n      N8N_BASIC_AUTH_USER: \"${N8N_BASIC_AUTH_USER}\"\n      N8N_BASIC_AUTH_PASSWORD: \"${N8N_BASIC_AUTH_PASSWORD}\"\n      N8N_ENCRYPTION_KEY: \"${N8N_ENCRYPTION_KEY}\"\n      GENERIC_TIMEZONE: \"Europe/Berlin\"\n    volumes:\n      - {{slug}}_n8n_data:/home/node/.n8n\n    ports:\n      - \"${APP_PORT:-5678}:5678\"\n    healthcheck:\n      test: [\"CMD-SHELL\", \"wget -q -O /dev/null http://localhost:5678/healthz || exit 1\"]\n      interval: 30s\n      timeout: 10s\n      retries: 3\n      start_period: 30s\n    logging:\n      driver: json-file\n      options:\n        max-size: \"10m\"\n        max-file: \"3\"\n\nvolumes:\n  {{slug}}_n8n_data:\n"
+                }
+              },
+              {
+                "type": "code",
+                "title": ".env.example",
+                "beschreibung": "Vorlage fuer die n8n-Umgebung. Passwort und Encryption-Key sind geheim ('# @secret').",
+                "data": {
+                  "sprache": "text",
+                  "herkunft": "template",
+                  "status": "generiert",
+                  "code": "APP_PORT=5678\nN8N_HOST={{n8n_host}}\nN8N_PROTOCOL=http\nN8N_BASIC_AUTH_USER=admin\n# @secret\nN8N_BASIC_AUTH_PASSWORD={{basic_auth_passwort}}\n# @secret\nN8N_ENCRYPTION_KEY={{encryption_key}}\n"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "attribut",
+        "title": "Umgebungsvariablen",
+        "beschreibung": "Ausfuell-Pflichten vor dem ersten Start. N8N_ENCRYPTION_KEY muss stabil bleiben, sonst lassen sich gespeicherte Credentials nach einem Neustart nicht mehr entschluesseln.",
+        "data": {
+          "herkunft": "template",
+          "variablen": [
+            {"name": "APP_PORT", "beschreibung": "Host-Port von n8n", "secret": false, "default": "5678"},
+            {"name": "N8N_HOST", "beschreibung": "Externer Hostname fuer Webhooks", "secret": false},
+            {"name": "N8N_PROTOCOL", "beschreibung": "http oder https", "secret": false, "default": "http"},
+            {"name": "N8N_BASIC_AUTH_USER", "beschreibung": "Basic-Auth-Benutzer", "secret": false, "default": "admin"},
+            {"name": "N8N_BASIC_AUTH_PASSWORD", "beschreibung": "Basic-Auth-Passwort", "secret": true},
+            {"name": "N8N_ENCRYPTION_KEY", "beschreibung": "Schluessel zur Credential-Verschluesselung", "secret": true}
+          ]
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,46 @@
+# KI-Entwicklung PROD — Build-Override
+# ACHTUNG (t_7665ef20): Diese Datei ist eine alte TEST-Copy (Service/Image
+# 'aistudio-test') und wurde nur noch wegen der Volume-Mounts geführt.
+# KEIN name:-Key mehr: Der Projekt-Name kommt aus docker-compose.yml — mit
+# name:/aistudio-test ging das Prod-Volume auf das leere
+# aistudio-test_aistudio-prod-data (Data-Verlust-Falle, nicht passiert).
+# Prod-Deploy: `docker compose -f docker-compose.yml up -d --no-deps`.
+
+services:
+  aistudio-prod:
+    build:
+      context: ./app
+      dockerfile: Dockerfile
+    image: juliandodenhoff/aistudio-prod:latest
+    container_name: aistudio-prod
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:80"
+    volumes:
+      - aistudio-prod-data:/app/data
+      # Zentrale LLM-Konfiguration (t_7665ef20): s. docker-compose.yml.
+      - ./llm_config.yaml:/app/llm_config.yaml:ro
+      # Dateien AUSSERHALB des Build-Contexts (./app) — nur noch Compose-Files.
+      # Toter Konzept-Mount (v003) entfernt: kein Code liest /Konzept.md.
+      - ./docker-compose.yml:/docker-compose.yml:ro
+      - ./docker-compose.build.yml:/docker-compose.build.yml:ro
+      # Templates (§17): JSON-Pattern am Repo-Root — templates_dir() findet sie
+      # im Container als /app/../templates = /templates.
+      - ./templates:/templates:ro
+    env_file:
+      - .env
+    environment:
+      - TZ=Europe/Berlin
+      # LLM-Routing kommt aus llm_config.yaml (gemountet). ENV-Overrides (KI_LLM_*)
+      # bleiben möglich und schlagen die yaml.
+    networks:
+      - shared-ai-net
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+networks:
+  shared-ai-net:
+    external: true
+
+volumes:
+  aistudio-prod-data:

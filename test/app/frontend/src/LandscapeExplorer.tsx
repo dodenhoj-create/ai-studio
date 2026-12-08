@@ -19,7 +19,9 @@
  * (↗-Button bzw. Doppelklick, analog Inventory-Zeilenklick).
  */
 import dagre from 'dagre'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore,
+} from 'react'
 import {
   Background, Controls, Handle, MiniMap, Position, ReactFlow, ReactFlowProvider,
   useEdgesState, useNodesState, useReactFlow, useUpdateNodeInternals,
@@ -27,13 +29,21 @@ import {
 } from '@xyflow/react'
 import type { MouseEvent as ReactMouseEvent } from 'react'
 import '@xyflow/react/dist/style.css'
-import { api, type LandscapeAntwort, type LandscapeKnoten } from './api'
+import {
+  api, type EamHealthAntwort, type EamHealthEintrag, type EamHealthStatus,
+  type LandscapeAntwort, type LandscapeKnoten,
+} from './api'
 
 interface Props {
   workspaceId: string
   /** EAM-Knoten → Full View öffnen (analog Inventory-Zeilenklick). */
-  onNodeClick?: (nodeId: string) => void
+  onNodeClick?: (nodeId: string, nodeType?: string) => void
 }
+
+/** Dogfood F4: max Anzahl sichtbarer Kinder pro aufgeklapptem Node (Lazy-Laden). */
+const KINDER_SICHTBAR_MAX = 50
+/** Dogfood F4: harte Begrenzung der gerenderten Knoten — Canvas bleibt interaktiv. */
+const MAX_SICHTBAR = 1200
 
 const KNOTEN_HOEHE = 34
 
@@ -95,6 +105,95 @@ function statusFarbe(status: string | null, ideenPfad: boolean): string {
   return '#6b7280'
 }
 
+// ------------------------------------------------------- EAM Health-Status
+
+/** UI-Health-Status = Backend-Status + 'loading' (erster Load, grau). */
+type HealthUIStatus = EamHealthStatus | 'loading'
+interface HealthUIView {
+  status: HealthUIStatus
+  latency_ms: number
+  last_check: string
+}
+
+/** Health-Status → Rahmenfarbe (Applications, 60s-Poll GET /api/eam/health). */
+const HEALTH_FARBE: Record<HealthUIStatus, string> = {
+  healthy: '#22c55e',
+  degraded: '#eab308',
+  down: '#ef4444',
+  unknown: '#2a2e35',   // neutral — KEIN Rahmen-Change (Anforderung: grau)
+  loading: '#4b5058',   // erster Load — grau/hell
+}
+const HEALTH_BADGE: Record<HealthUIStatus, string> = {
+  healthy: '✓',
+  degraded: '⚠',
+  down: '✕',
+  unknown: '',
+  loading: '…',
+}
+const HEALTH_TITEL: Record<HealthUIStatus, string> = {
+  healthy: 'Erreichbar',
+  degraded: 'Eingeschränkt',
+  down: 'Nicht erreichbar',
+  unknown: 'Kein Health-Check konfiguriert',
+  loading: 'Health-Check läuft…',
+}
+/** Bis das erste Backend-Ergebnis da ist: Apps laufen grau/hell. */
+const HEALTH_LAEDT: HealthUIView = { status: 'loading', latency_ms: 0, last_check: '' }
+/** Application ohne health_check_url → neutral (kein Rahmen-/Badge-Change). */
+const HEALTH_OFFEN: HealthUIView = { status: 'unknown', latency_ms: 0, last_check: '' }
+
+/**
+ * Externer Health-Speicher: BaumNodes abonnieren über useSyncExternalStore
+ * NUR DEN EIGENEN Eintrag — der 60s-Refresh rendert also exakt die
+ * Application-Knoten neu, deren Eintrag sich geändert hat. Das Dagre-Layout,
+ * die Kanten und der ReactFlow-State werden NICHT neu gebaut.
+ */
+class GesundheitsSpeicher {
+  private map = new Map<string, EamHealthEintrag>()
+  private erster = true
+  private abo = new Set<() => void>()
+
+  /** subscribe-Fn (stabil, gebunden) für useSyncExternalStore. */
+  abonnieren = (f: () => void): (() => void) => {
+    this.abo.add(f)
+    return () => { this.abo.delete(f) }
+  }
+
+  /** getSnapshot je Node — stabile Objekt-Identität (sonst Endlos-Render). */
+  eintrag = (id: string): HealthUIView => {
+    if (this.erster) return HEALTH_LAEDT
+    return this.map.get(id) ?? HEALTH_OFFEN
+  }
+
+  /** Neues Backend-Ergebnis: nur geänderte Einträge ersetzen + abonnenten
+   *  informieren. Werte-identische Einträge behalten ihre Identität — die
+   *  Node rendert dann gar nicht neu. */
+  setzen(daten: EamHealthAntwort): void {
+    let geaendert = false
+    for (const [id, neu] of Object.entries(daten)) {
+      const alt = this.map.get(id)
+      if (!alt || alt.status !== neu.status ||
+        alt.latency_ms !== neu.latency_ms || alt.last_check !== neu.last_check) {
+        this.map.set(id, neu)
+        geaendert = true
+      }
+    }
+    // Apps, die es nicht mehr gibt (gelöscht), aus dem Speicher nehmen.
+    if (this.map.size > Object.keys(daten).length) {
+      for (const id of [...this.map.keys()]) {
+        if (daten[id] === undefined) { this.map.delete(id); geaendert = true }
+      }
+    }
+    if (this.erster) { this.erster = false; geaendert = true }
+    if (geaendert) [...this.abo].forEach(f => f())
+  }
+
+  /** Fetch-Fehler: Ladephase beenden — Apps laufen neutral (grau/kein Badge). */
+  fehlgeschlagen(): void {
+    if (this.erster) { this.erster = false; this.abo.forEach(f => f()) }
+  }
+}
+
 /** EAM-Knotentypen (= FullView-öffnbar).
  *  'Process' bewusst NICHT: PATCH /nodes ersetzt properties KOMPLETT und
  *  würde das properties.process_graph des Editors stumm löschen (Konzept-
@@ -127,7 +226,9 @@ interface LandschaftNodeData extends Record<string, unknown> {
   /** Drill-down: Kinder auf-/zuklappen. */
   toggle: (id: string) => void
   /** Full View öffnen (nur EAM-Knoten, wenn onNodeClick übergeben wurde). */
-  oeffnen: ((nodeId: string) => void) | null
+  oeffnen: ((nodeId: string, nodeType: string) => void) | null
+  /** Health-Speicher — nur Applications bekommen Rahmen/Badge (60s-Poll). */
+  health: GesundheitsSpeicher
 }
 
 type LandFlowNode = Node<LandschaftNodeData, 'baum'>
@@ -141,16 +242,29 @@ type LandFlowNode = Node<LandschaftNodeData, 'baum'>
 function BaumNode({ data, selected }: NodeProps<LandFlowNode>) {
   const k = data.knoten
   const farbe = statusFarbe(k.status, data.ideenPfad)
+  // Health: NUR Applications färben Rahmen + Badge; jeder Baum-Knoten
+  // abonniert allein DEN eigenen Eintrag (useSyncExternalStore) — der
+  // 60s-Refresh rendert nur betroffene Apps neu, nie den ganzen Baum.
+  const health = useSyncExternalStore(
+    data.health.abonnieren, () => data.health.eintrag(k.id))
+  const hStatus: HealthUIStatus = k.node_type === 'Application'
+    ? health.status : 'unknown'
+  const healthAnzeige = hStatus !== 'unknown'
+  const healthFarbe = HEALTH_FARBE[hStatus]
+  const healthTitel = hStatus === 'loading'
+    ? HEALTH_TITEL.loading
+    : `${HEALTH_TITEL[hStatus]} · ${health.latency_ms} ms`
   return (
     <div
       data-testid={`landscape-node-${k.id}`}
       data-knoten-typ={k.node_type}
+      className={healthAnzeige ? `landscape-health-${hStatus}` : undefined}
       title={`${k.node_type}: ${k.name} — Klick: ${k.has_children ? 'auf-/zuklappen' : 'keine Kinder'}`}
       style={{
         width: knotenBreite(k.name), height: KNOTEN_HOEHE, boxSizing: 'border-box',
         display: 'flex', alignItems: 'center', gap: 5, padding: '0 8px',
         background: '#1b1e25',
-        border: `1px solid ${selected ? '#4c8bf5' : '#2a2e35'}`,
+        border: `1px solid ${healthAnzeige ? healthFarbe : (selected ? '#4c8bf5' : '#2a2e35')}`,
         borderLeft: `4px solid ${farbe}`, borderRadius: 6, fontSize: 12,
         cursor: k.has_children ? 'pointer' : 'default',
         opacity: data.gedimmt ? 0.25 : 1,
@@ -188,12 +302,22 @@ function BaumNode({ data, selected }: NodeProps<LandFlowNode>) {
           {k.children.length}
         </span>
       )}
+      {healthAnzeige && (
+        <span
+          data-testid={`landscape-health-${k.id}`}
+          title={healthTitel}
+          style={{
+            color: healthFarbe, fontSize: 11, fontWeight: 700,
+            flexShrink: 0, lineHeight: 1,
+          }}
+        >{HEALTH_BADGE[hStatus]}</span>
+      )}
       {data.oeffnen && (
         <button
           type="button"
           data-testid={`landscape-open-${k.id}`}
           title="Full View öffnen (wie Inventory-Zeilenklick)"
-          onClick={e => { e.stopPropagation(); data.oeffnen?.(k.id) }}
+          onClick={e => { e.stopPropagation(); data.oeffnen?.(k.id, k.node_type) }}
           style={{
             border: 'none', background: 'transparent', color: '#4c8bf5',
             cursor: 'pointer', fontSize: 13, padding: '2px 4px',
@@ -271,6 +395,24 @@ function LandscapeFlow({ workspaceId, onNodeClick }: Props) {
     if (klickTimer.current !== undefined) window.clearTimeout(klickTimer.current)
   }, [])
 
+  /** Health-Speicher: BaumNodes abonnieren via useSyncExternalStore. */
+  const healthSpeicher = useMemo(() => new GesundheitsSpeicher(), [])
+
+  // ---- EAM Health-Status: initial + alle 60s — NUR solange die Landscape- ---
+  // ---- Ansicht gemountet ist (cleanup = clearInterval beim Unmount). -------
+  useEffect(() => {
+    if (!workspaceId) return
+    let lebendig = true
+    const holen = () => {
+      api.eamHealth(workspaceId)
+        .then(d => { if (lebendig) healthSpeicher.setzen(d) })
+        .catch(() => { if (lebendig) healthSpeicher.fehlgeschlagen() })
+    }
+    holen()
+    const timer = window.setInterval(holen, 60_000)
+    return () => { lebendig = false; window.clearInterval(timer) }
+  }, [workspaceId, healthSpeicher])
+
   // Alle IDs der Entwicklungsideen-Branch (Icon-/Status-Färbung idee).
   const ideenIds = useMemo(() => {
     const s = new Set<string>()
@@ -327,15 +469,30 @@ function LandscapeFlow({ workspaceId, onNodeClick }: Props) {
   }, [])
 
   // Dagre-Layout über die sichtbaren Knoten → ReactFlow-Nodes/-Edges.
+  // Dogfood F4: KINDER_SICHTBAR_MAX (Lazy-Laden pro Node) + MAX_SICHTBAR
+  // (harte Gesamtgrenze) — 3103+ Knoten fror den Canvas früher ein.
   const layout = useMemo(() => {
     if (!daten) return null
     const knoten: LandscapeKnoten[] = []
     const kanten: [string, string][] = []
+    // Gesamtzahl aller Knoten im Baum (für den Kürzungs-Hinweis im Header).
+    let gesamt = 0
+    const zaehle = (k: LandscapeKnoten) => {
+      gesamt += 1
+      k.children.forEach(zaehle)
+    }
+    zaehle(daten.wurzel)
     const walk = (k: LandscapeKnoten, parent: string | null) => {
+      if (knoten.length >= MAX_SICHTBAR) return
       knoten.push(k)
       if (parent) kanten.push([parent, k.id])
       if (k.has_children && effAuf.has(k.id)) {
-        k.children.forEach(c => walk(c, k.id))
+        // F4: ohne aktiven Suchfilter max. KINDER_SICHTBAR_MAX Kinder pro
+        // Node; mit Suchfilter die Treffer-Pfade ungekürzt zeigen.
+        const kinder = suchFilter.matches
+          ? k.children
+          : k.children.slice(0, KINDER_SICHTBAR_MAX)
+        kinder.forEach(c => walk(c, k.id))
       }
     }
     walk(daten.wurzel, null)
@@ -388,6 +545,7 @@ function LandscapeFlow({ workspaceId, onNodeClick }: Props) {
           gedimmt,
           toggle,
           oeffnen: EAM_NODE_TYPES.has(k.node_type) ? onNodeClick ?? null : null,
+          health: healthSpeicher,
         },
       }
     })
@@ -406,11 +564,11 @@ function LandscapeFlow({ workspaceId, onNodeClick }: Props) {
         style: { stroke: '#8b5cf6', strokeWidth: 1.5, strokeDasharray: '5 3' },
       })
     })
-    return { rfNodes, rfEdges }
+    return { rfNodes, rfEdges, sichtbar: knoten.length, gesamt }
     // onNodeClick bewusst NICHT in den Deps: Prop wird von App inline neu
     // erzeugt und würde sonst bei jedem App-Render das Dagre-Layout neu rechnen.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [daten, effAuf, ideenIds, suchFilter, toggle])
+  }, [daten, effAuf, ideenIds, suchFilter, toggle, healthSpeicher])
 
   // Layout → ReactFlow-State; Handle-Bounds nach dem Render messen lassen,
   // damit Kanten (sourceX/targetX) berechnet werden können.
@@ -435,18 +593,17 @@ function LandscapeFlow({ workspaceId, onNodeClick }: Props) {
     return () => cancelAnimationFrame(raf)
   }, [layout, setNodes, setEdges, updateNodeInternals, fitView])
 
+  // Dogfood F4: 'Alles aufklappen' expandt nur die Ebene-1-Zweige (Wurzel +
+  // direkte Kinder: BCs, Prozesse etc.) — NICHT die ganzen Ebene-2-Bäume
+  // (Development-Trees, 346 Ideen …). Darunter bleibt der normale Drill-down
+  // per ▶/Klick; zusammen mit KINDER_SICHTBAR_MAX/MAX_SICHTBAR im Layout
+  // friert der Canvas dann beim Aufklappen nicht mehr ein.
   const allesAufklappen = () => {
     if (!daten) return
-    const neu = new Set<string>()
-    const walk = (k: LandscapeKnoten) => {
-      if (k.has_children) {
-        neu.add(k.id)
-        k.children.forEach(walk)
-      }
-    }
-    daten.wurzel.children.forEach(walk)
-    neu.add(daten.wurzel.id)
-    neu.add('entwicklungsideen')
+    const neu = new Set<string>([daten.wurzel.id])
+    daten.wurzel.children.forEach(k1 => {
+      if (k1.has_children) neu.add(k1.id)
+    })
     setAuf(neu)
   }
 
@@ -476,8 +633,10 @@ function LandscapeFlow({ workspaceId, onNodeClick }: Props) {
       window.clearTimeout(klickTimer.current)
       klickTimer.current = undefined
     }
+    // Dogfood F3: Doppelklick öffnet die Full View (#/inventory/<type>/<id>),
+    // Einfachklick wählt aus (Selektion) und togglet nach 240 ms die Kinder.
     const k = node.data.knoten
-    if (onNodeClick && EAM_NODE_TYPES.has(k.node_type)) onNodeClick(k.id)
+    if (EAM_NODE_TYPES.has(k.node_type)) (onNodeClick ?? null)?.(k.id, k.node_type)
   }, [onNodeClick])
 
   return (
@@ -509,11 +668,23 @@ function LandscapeFlow({ workspaceId, onNodeClick }: Props) {
               `${daten.stats.processes ?? 0} Prozesse · ` +
               `${daten.stats.ideas} Ideen`
             : 'Lade Baum…'}
+          {/* Dogfood F4: Kürzungs-Hinweis, wenn das Layout gecappt ist. */}
+          {layout && layout.sichtbar < layout.gesamt && (
+            <span
+              data-testid="landscape-gekuerzt"
+              title="Baum gekürzt für Performance: max. 50 Kinder pro Node, max. 1200 sichtbare Knoten. Suche/Drill-down zeigt gezielt Treffer."
+              style={{
+                color: '#f59e0b', fontSize: 11, marginLeft: 8,
+                border: '1px solid #f59e0b', borderRadius: 4, padding: '1px 6px',
+              }}
+            >⚡ {layout.sichtbar}/{layout.gesamt} Knoten angezeigt (gekürzt)</span>
+          )}
         </span>
         <input
           data-testid="landscape-suche"
           type="search"
-          placeholder="🔍 Suchen…"
+          placeholder="🔍 Baum filtern (lokal)"
+          title="Lokales Filter: highlightet Treffer im Baum — Global Search in der Topnav ist die generelle Suche"
           value={such}
           onChange={e => setSuch(e.target.value)}
           style={{
@@ -574,6 +745,12 @@ function LandscapeFlow({ workspaceId, onNodeClick }: Props) {
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
           <span style={{ width: 10, height: 10, borderRadius: 2, background: '#22c55e', display: 'inline-block' }} />
           active · <span style={{ width: 10, height: 10, borderRadius: 2, background: '#3b82f6', display: 'inline-block' }} /> plan
+        </span>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }} title="Health-Status (60s-Refresh, Applications mit health_check_url)">
+          <span style={{ fontSize: 9 }}>Health:</span>
+          <span style={{ color: '#22c55e', fontWeight: 700 }}>✓</span> gesund
+          <span style={{ color: '#eab308', fontWeight: 700 }}>⚠</span> eingeschränkt
+          <span style={{ color: '#ef4444', fontWeight: 700 }}>✕</span> down
         </span>
       </div>
 

@@ -1,0 +1,42 @@
+# KI-Entwicklung — Example Docker Compose
+# ============================================================
+# For users who just want to run the prebuilt image.
+# No build context, no host paths, no external networks needed.
+#
+# Usage:
+#   1. Copy .env.example to .env, fill in your API keys
+#   2. docker compose -f docker-compose.example.yml up -d
+#
+# The image is public on Docker Hub:
+#   juliandodenhoff/aistudio-prod:latest
+#
+# Data is persisted in a named volume (aistudio-prod-data).
+# Safe to re-deploy: existing data is preserved on every restart.
+# ============================================================
+
+name: aistudio-prod
+
+services:
+  aistudio-prod:
+    image: juliandodenhoff/aistudio-prod:latest
+    container_name: aistudio-prod
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+    volumes:
+      - aistudio-prod-data:/app/data
+    env_file:
+      - .env
+    environment:
+      - TZ=Europe/Berlin
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:80/api/health"]
+      interval: 30s
+      timeout: 10s
+      start_period: 15s
+      retries: 3
+
+volumes:
+  aistudio-prod-data:

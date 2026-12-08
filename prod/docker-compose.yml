@@ -33,29 +33,32 @@ services:
       - TZ=Europe/Berlin
       - KI_MAIL_ENABLED=true
       - KI_FIRST_USER_ADMIN=true
-      # Julyve-IDM SSO (echtes SSO): Prod-IDM öffentlich via
+      # Interpolations-Quelle fuer alle ${VAR:?} unten ist .env.prod im Repo-Root
+      # (Deploy: docker compose -f prod/docker-compose.yml --env-file .env.prod ...).
+      # Julyve-IDM SSO (echtes SSO): Prod-IDM oeffentlich via
       # Cloudflare Tunnel als idm.julyve.de. issuer-Claim
       # https://idm.julyve.de, validiert via JWKS.
-      - KI_IDM_JWKS_URL=http://host.docker.internal:8091/api/auth/jwks
-      - KI_IDM_ISSUERS=https://idm.julyve.de
+      - KI_IDM_JWKS_URL=${KI_IDM_JWKS_URL:?KI_IDM_JWKS_URL fehlt}
+      - KI_IDM_ISSUERS=${KI_IDM_ISSUERS:?KI_IDM_ISSUERS fehlt}
       - KI_IDM_AUTO_PROVISION=true
       # Revocation-Konsistenz (idm.revoked): IDM /api/auth/verify nachfragen.
-      - KI_IDM_VERIFY_URL=http://host.docker.internal:8091/api/auth/verify
+      - KI_IDM_VERIFY_URL=${KI_IDM_VERIFY_URL:?KI_IDM_VERIFY_URL fehlt}
       - KI_IDM_CHECK_VERIFY=true
       # Shared Machine-Key mit dem IDM-Stack + Website.
-      # Prod-Key aus .env (IDM_SERVICE_KEY_PROD).
-      - IDM_SERVICE_KEY=${IDM_SERVICE_KEY_PROD:-e904bbc05cd69e3682d7c2832c7af633dd54f42eea21d708}
+      # Prod-Key aus .env.prod (IDM_SERVICE_KEY).
+      - IDM_SERVICE_KEY=${IDM_SERVICE_KEY:?IDM_SERVICE_KEY fehlt}
       # IDM-Prod-Basis-URL (informational; Backend spricht JWKS/VERIFY_URL).
-      - KI_IDM_URL=https://idm.julyve.de
+      - KI_IDM_URL=${KI_IDM_URL:?KI_IDM_URL fehlt}
       # OIDC Client Secret (shared mit IDM clients.json, aistudio client):
-      - OIDC_CLIENT_SECRET=${OIDC_CLIENT_SECRET:-fb7b5ef354ad6ff0b52ed655a6f5dbb8485415aed98041b6334075b7f224cf7c}
+      # Wert kommt aus .env.prod (OIDC_CLIENT_SECRET).
+      - OIDC_CLIENT_SECRET=${OIDC_CLIENT_SECRET:?OIDC_CLIENT_SECRET fehlt}
       # OIDC Browser-URLs (Prod-IDM via Cloudflare Tunnel):
-      - OIDC_IDM_PUBLIC_URL=https://idm.julyve.de
-      - OIDC_ISSUER=https://idm.julyve.de
-      - OIDC_IDM_INTERNAL_URL=http://host.docker.internal:8091
+      - OIDC_IDM_PUBLIC_URL=${OIDC_IDM_PUBLIC_URL:?OIDC_IDM_PUBLIC_URL fehlt}
+      - OIDC_ISSUER=${OIDC_ISSUER:?OIDC_ISSUER fehlt}
+      - OIDC_IDM_INTERNAL_URL=${OIDC_IDM_INTERNAL_URL:?OIDC_IDM_INTERNAL_URL fehlt}
       # OIDC Callback (Prod-AI-Studio):
-      - OIDC_REDIRECT_URI=https://aistudio.julyve.de/api/auth/callback
-      - OIDC_POST_LOGOUT_REDIRECT_URI=https://julyve.de/
+      - OIDC_REDIRECT_URI=${OIDC_REDIRECT_URI:?OIDC_REDIRECT_URI fehlt}
+      - OIDC_POST_LOGOUT_REDIRECT_URI=${OIDC_POST_LOGOUT_REDIRECT_URI:?OIDC_POST_LOGOUT_REDIRECT_URI fehlt}
       # S0b: DSGVO-konformes LLM-Backend (Prod: Mistral EU). Provider/Modelle/
       # Limits kommen aus llm_config.yaml (gemountet). ENV-Overrides (KI_LLM_*)
       # bleiben möglich und schlagen die yaml.
@@ -64,7 +67,7 @@ services:
       - DATABASE_URL=postgresql://postgres:${POSTGRES_PASSWORD}@postgres_db:5432/postgresdb_prod
       - PG_SCHEMA=aistudio_prod
       # Phase 3: Queue (Redis + arq)
-      - REDIS_URL=redis://redis-prod:6379
+      - REDIS_URL=${REDIS_URL:?REDIS_URL fehlt}
       - STRIPE_SECRET_KEY
       - STRIPE_WEBHOOK_SECRET
       - OPENROUTER_API_KEY

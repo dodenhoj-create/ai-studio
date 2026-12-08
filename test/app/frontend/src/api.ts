@@ -866,6 +866,32 @@ export function authHeader(): Record<string, string> {
   return t ? { Authorization: `Bearer ${t}` } : {}
 }
 
+// -------------------------------------------------------------- IDM-SSO
+// Die Website leitet mit '?idm_token=<RS256-Access-JWT>' ins Studio
+// (pages/api/sso/aistudio.ts). Das IDM-Token gilt ab jetzt als Bearer für
+// /api/*: Das Backend (auth_middleware + backend/idm_sso.py) validiert
+// RS256 via IDM-JWKS und mappt über die Email (email_bidx = gleiche Email
+// = gleicher User). Der Param wird aus der URL entfernt, damit er nicht
+// in Referrern/Logs weiterwandert.
+export function fangeIdmSsoTokenAb(): string | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const params = new URLSearchParams(window.location.search)
+    const token = params.get('idm_token')
+    if (!token) return null
+    setAuthToken(token)
+    params.delete('idm_token')
+    const rest = params.toString()
+    const cleanUrl = window.location.pathname +
+      (rest ? `?${rest}` : '') + window.location.hash
+    window.history.replaceState({}, '', cleanUrl)
+    return token
+  } catch { return null }
+}
+
+// Beim Modul-Load abfangen — VOR dem ersten authToken() des App-Bootstrap.
+fangeIdmSsoTokenAb()
+
 /** Kompakte Fehlermeldung: Gateway-Antworten (z.B. Cloudflare-502/504-HTML-Seite)
  *  nicht vollständig ins UI werfen — nur Status + kurzer Hinweis bzw. 200 Zeichen.
  *  FastAPI-Errors ({detail: "..."}) werden entpackt: Der Dogfood-Test zeigte
@@ -920,6 +946,19 @@ async function reqSignal<T>(pfad: string, signal?: AbortSignal): Promise<T> {
     throw new Error(fehlermeldung(r.status, text))
   }
   return r.json() as Promise<T>
+}
+
+/** Text-GET mit Auth: gibt den Body als String zurück, null bei 404
+ *  (Rendering-Tab / Quelldatei sind optional — 404 ist kein Fehlerfall). */
+async function reqText(pfad: string): Promise<string | null> {
+  const r = await fetch(pfad, { headers: authHeader() })
+  if (r.status === 404) return null
+  if (!r.ok) {
+    const text = await r.text().catch(() => r.statusText)
+    throw new Error(fehlermeldung(r.status, text))
+  }
+  const t = await r.text()
+  return t.trim() ? t : null
 }
 
 // ----------------------------------------------------- Collab-Hook (Konzept §13)
@@ -1182,6 +1221,11 @@ export interface EamNode {
   rto?: string | null
   rpo?: string | null
   personal_data_processing?: string | null
+  /** AI-Act-Triage-Meta (JSONB architecture_nodes.ai_act_meta, Migration 0016).
+   *  Loose getypt — die JSONB-Struktur hat Migration-abhängige Extra-Keys. */
+  ai_act_meta?: Record<string, unknown> | null
+  /** PII-Klassifikation (t_e90ffc76): none | personal | special_category. */
+  pii_classification?: string | null
   created_at: string
   updated_at: string
 }
@@ -1257,11 +1301,23 @@ export interface EamNodeDetail {
     id: string
     rev: number
     change_type: string
-    patch: Record<string, unknown>
+    /** Audit-Trail (t_auditrail): Feld-Diff pro Revision (Alt→Neu),
+     *  NULL bei Altbestand / INSERT / DELETE. Backend kann jsonb auch als
+     *  JSON-String liefern — der UI parst beide Formen. */
+    patch: EamRevisionPatchFeld[] | string | null
     snapshot: Record<string, unknown>
     changed_by: string | null
     changed_at: string
   }[]
+}
+
+/** Ein geändertes Feld im Revision-patch (Backend: {feld, saeule, alt, neu}). */
+export interface EamRevisionPatchFeld {
+  feld: string
+  /** Säule: Business / Data / IT / AI / Lifecycle / Grunddaten. */
+  saeule?: string
+  alt: string
+  neu: string
 }
 
 /** Filter-Facetten (Sidebar). */
@@ -1317,17 +1373,22 @@ export interface EamNodeUpdate {
   rto?: string
   rpo?: string
   personal_data_processing?: string
+  /** PII-Klassifikation (t_e90ffc76): none | personal | special_category. */
+  pii_classification?: string
   na_fields?: string[]
   lx_milestones?: { name: string; ts: string }[]
   completed_score?: number
   /** Triage-Meta (Migration 0016, t_015bc73e): Partial-Update, Alt-Felder
-   *  bleiben erhalten, wenn der Payload sie weglässt. */
+   *  bleiben erhalten, wenn der Payload sie weglässt. Form entspricht
+   *  backend/models.py EamAiActMeta (extra=forbid). */
   ai_act_meta?: {
+    is_ai_system?: boolean
+    /** Einer aus unacceptable | high | limited | minimal. */
     risk_class?: 'unacceptable' | 'high' | 'limited' | 'minimal'
-    review_state?: string
-    reviewed_by?: string
-    reviewed_at?: string
-    note?: string
+    conformity_status?: 'not_started' | 'in_progress' | 'completed' | 'not_applicable'
+    fria_status?: 'required' | 'in_progress' | 'completed' | 'not_required'
+    post_market_monitoring?: boolean
+    annex_iii_category?: 'biometrics' | 'critical_infra' | 'employment' | 'credit_scoring'
   }
 }
 
@@ -1341,6 +1402,10 @@ export interface EamOwnershipAntwort {
     ai_owner_id: string | null
     ownership_governance: Record<string, unknown>
   }
+  /** B7-Muster: Owner-UUID → Anzeigename (Full View zeigt Namen statt UUID). */
+  owner_names?: Record<string, string>
+  /** Wählbare Owner für die Edit-Selects (Workspace-Members ∪ bekannte Owner). */
+  owner_options?: { id: string; name: string }[]
   assignments: {
     id: string
     pillar: string
@@ -1502,6 +1567,21 @@ export interface LandscapeAntwort {
   }
 }
 
+// ------------------------------------------------------------ EAM Health
+
+/** Health-Status einer Application (GET /api/eam/health). */
+export type EamHealthStatus = 'healthy' | 'degraded' | 'down' | 'unknown'
+
+/** Health-Eintrag je Application: Erreichbarkeit + Latenz + Zeitpunkt. */
+export interface EamHealthEintrag {
+  status: EamHealthStatus
+  latency_ms: number
+  last_check: string
+}
+
+/** Antwort von GET /api/eam/health: {app_id: Eintrag} — nur Applications. */
+export type EamHealthAntwort = Record<string, EamHealthEintrag>
+
 /** Ein Eintrag der API-Key-Liste (GET /api/auth/api-keys) — KEIN Klartext. */
 export interface ApiKeyInfo {
   id: string
@@ -1560,18 +1640,24 @@ export interface WorkspaceMembersAntwort {
 
 // Phase 3 Feature 5 (Rollen-Delegation): GET/PUT /api/workspaces/members
 
-/** Member-Zeile aus GET /api/workspaces/members (Rollen-Delegation-View). */
+/** Member-Zeile aus GET /api/workspaces/members (Rollen-Delegation-View +
+ *  Invite-Lifecycle, Konzept v009 Kapitel 15 / Migration 0024). */
 export interface WorkspaceDelegationsMember {
   user_id: string
+  membership_id?: string | null
   email?: string | null
   name?: string | null
   user_rolle?: string | null
   member_role: string
-  status: 'aktiv' | 'eingeladen'
+  status: 'aktiv' | 'eingeladen' | 'abgelaufen' | 'widerrufen' | string
   invited_at?: string | null
   accepted_at?: string | null
+  joined_at?: string | null
+  invite_expires_at?: string | null
   api_keys_count?: number
   display_name?: string | null
+  /** True, wenn die Zeile ein IDM-geborener User ist (S2S-Nachfuellung). */
+  idm_user?: boolean
 }
 
 /** Antwort von GET /api/workspaces/members?workspace_id=... (Feature 5). */
@@ -1580,9 +1666,56 @@ export interface WorkspaceMembersRollenAntwort {
   workspace_name?: string | null
   owner_user_id: string
   ist_owner: boolean
+  /** Eigene Invite-faehige Rolle des Callers (owner | admin | user | viewer). */
+  meine_rolle?: string | null
+  /** True wenn der Caller einladen darf (owner/admin, Konzept Kap. 15). */
+  kann_einladen?: boolean
   rollen: string[]
   members: WorkspaceDelegationsMember[]
   anzahl: number
+}
+
+// ------------------------- Workspace-Invite (Konzept v009 Kapitel 15)
+
+/** Antwort von POST /api/workspaces/{id}/members/invite. */
+export interface WorkspaceInviteV2Antwort {
+  membership_id: string
+  user_id: string
+  workspace_id: string
+  email: string
+  name?: string | null
+  role: string
+  status: string
+  invited_at?: string | null
+  invite_expires_at?: string | null
+  joined_at?: string | null
+  pfad?: string | null
+  mail_queue_id?: string | null
+}
+
+/** Antwort von GET /api/auth/invite/verify (Pre-Verify, nie invalidierend). */
+export interface InviteVorschauAntwort {
+  valid: boolean
+  grund?: string
+  requires_password_setup?: boolean
+  masked_email?: string
+  name?: string | null
+  workspace_id?: string
+  workspace_name?: string | null
+  role?: string
+  invited_at?: string | null
+  invite_expires_at?: string | null
+}
+
+/** Antwort von POST /api/auth/invite/accept (Studio-Session inklusive). */
+export interface InviteAcceptAntwort {
+  status: string
+  member_id?: string
+  workspace_id: string
+  workspace_name?: string | null
+  role?: string
+  token?: string | null
+  user?: { id: string; name: string; email: string; rolle?: string }
 }
 
 /** Workspace-Metadaten (GET/PATCH /api/auth/workspaces/{id}). */
@@ -2037,6 +2170,10 @@ export const api = {
     req<AuthAntwort>(`/api/auth/verify?token=${encodeURIComponent(token)}`),
   /** GET /api/auth/sso — SSO via julyve_user Cookie (auto-login von julyve.de). */
   authSso: () => req<AuthAntwort>('/api/auth/sso'),
+  /** GET /api/auth/bff — OIDC-BFF-Session-Status (aistudio_session-Cookie,
+   *  Konzept v009 Kapitel 16): {user} oder 401. Das Frontend speichert kein
+   *  Rohtoken mehr — die Session lebt serverseitig im Redis. */
+  authBffMe: () => req<{ user: AuthUser }>('/api/auth/bff'),
   /** GET /api/auth/me — aktuellen User zum Token laden (401 wenn ungültig). */
   authMe: () => req<{ user: AuthUser }>('/api/auth/me'),
 
@@ -2112,6 +2249,50 @@ export const api = {
       `/api/workspaces/members/${encodeURIComponent(memberId)}?workspace_id=${encodeURIComponent(workspaceId)}`,
       { method: 'PUT', body: JSON.stringify({ role }) }),
 
+  // ------------------------- Workspace-Invite (Konzept v009 Kapitel 15)
+
+  /** POST /api/workspaces/{id}/members/invite — Mitglied einladen
+   *  (RBAC R-01..R-11 serverseitig; IDM JML-Join-Delegation, 72h-Link-Mail). */
+  workspaceMemberEinladen: (
+    workspaceId: string, email: string, role: 'viewer' | 'user' | 'admin',
+    name?: string) =>
+    req<WorkspaceInviteV2Antwort>(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/members/invite`, {
+      method: 'POST',
+      body: JSON.stringify({ email, role, name: name ?? null }),
+    }),
+
+  /** POST /api/workspaces/{id}/members/{memberId}/resend-invite —
+   *  Einladung erneut senden (frischer 72h-Token; max 3/24h/Membership). */
+  workspaceInviteResend: (workspaceId: string, memberId: string) =>
+    req<{ status: string; membership_id: string; invite_expires_at?: string | null }>(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/members/` +
+      `${encodeURIComponent(memberId)}/resend-invite`,
+      { method: 'POST' }),
+
+  /** DELETE /api/workspaces/{id}/members/{userId} — Einladung widerrufen /
+   *  Mitglied entfernen (Status-Badge 'widerrufen' via Membership-Revoke). */
+  workspaceMemberWiderrufen: (workspaceId: string, userId: string) =>
+    req<{ status: string; user_id?: string }>(
+      `/api/workspaces/${encodeURIComponent(workspaceId)}/members/` +
+      `${encodeURIComponent(userId)}`,
+      { method: 'DELETE' }),
+
+  /** GET /api/auth/invite/verify?token=... — Pre-Verify (masked_email,
+   *  requires_password_setup; GET invalidiert den Token NIEMALS). */
+  inviteAnfrageVerifizieren: (token: string) =>
+    req<InviteVorschauAntwort>(
+      `/api/auth/invite/verify?token=${encodeURIComponent(token)}`),
+
+  /** POST /api/auth/invite/accept — Token einloesen + Passwort setzen
+   *  (Pfad A) bzw. Pfad-B-Bestaetigung; liefert Studio-Session + Workspace. */
+  inviteAkzeptieren: (token: string, password: string, name?: string | null) =>
+    req<InviteAcceptAntwort>('/api/auth/invite/accept', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token, password, name: name ?? null }),
+    }),
+
   /** GET /api/auth/workspaces/{id}/usage?tage=N — Tokens pro Tag (Chart). */
   workspaceUsage: (workspaceId: string, tage: number) =>
     req<WorkspaceUsageAntwort>(
@@ -2177,6 +2358,10 @@ export const api = {
   baum: () => req<BaumAntwort>('/api/baum'),
   alleObjekte: () => req<Objekt[]>('/api/objekte'),
   objekt: (id: string) => req<Objekt>(`/api/objekte/${id}`),
+  /** renderung.md als Text (voller Konzept-Kreislauf) — null bei 404/leer. */
+  renderung: (id: string) => reqText(`/api/objekte/${id}/renderung`),
+  /** Quelldatei aus dem Konzept-Verzeichnis via API-Proxy — null bei 404. */
+  konzeptDatei: (pfad: string) => reqText(`/api/konzept-datei?pfad=${encodeURIComponent(pfad)}`),
   neu: async (data: { type: ObjektTyp; title: string; parent?: string | null; beschreibung?: string; data?: object }) => {
     const o = await req<Objekt>('/api/objekte', { method: 'POST', body: JSON.stringify(data) })
     collabSenden({ op: 'create', objekt: o })
@@ -2649,6 +2834,10 @@ export const api = {
   landscape: (workspaceId: string) =>
     req<LandscapeAntwort>(`/api/landscape?workspace_id=${workspaceId}`),
 
+  /** EAM Health-Status: Erreichbarkeit aller Applications (UI pollt 60s). */
+  eamHealth: (workspaceId: string) =>
+    req<EamHealthAntwort>(`/api/eam/health?workspace_id=${workspaceId}`),
+
   /** EU AI Act: Feld-Registry (Gruppen + Felder für datengetriebene Editoren). */
   eamAiActFields: () =>
     req<{ gruppen: AiActGruppe[]; felder: AiActFeld[];
@@ -2773,6 +2962,14 @@ export const api = {
   /** Ownership eines Knotens lesen. */
   eamOwnerships: (nodeId: string, workspaceId: string) =>
     req<EamOwnershipAntwort>(`/api/eam/ownerships/${nodeId}?workspace_id=${workspaceId}`),
+
+  /** Owner für einen Pillar setzen (POST /api/eam/ownerships — Upsert auf
+   *  workspace+node+pillar: erneutes Zuweisen ersetzt den bisherigen Owner). */
+  eamOwnerSetzen: (workspaceId: string, nodeId: string, pillar: string, ownerUserId: string) =>
+    req<EamOwnerPostAntwort>('/api/eam/ownerships', {
+      method: 'POST',
+      body: JSON.stringify({ workspace_id: workspaceId, node_id: nodeId, pillar, owner_user_id: ownerUserId }),
+    }),
 
   /** Quality Seal lesen. */
   eamQualitySeal: (nodeId: string, workspaceId: string) =>

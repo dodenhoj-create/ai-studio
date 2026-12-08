@@ -27,6 +27,9 @@
 12. **Kapitel 11 — Harmonisierungs-Protokoll (v006 → v007 → v008) & Umsetzungs-Roadmap**
 13. **Kapitel 12 — Agent-native Software: Compliance by Design, AI-Ready, Agent-Deployable & Agent-Operable**
 14. **Kapitel 13 — Der RE-Prozess für Legacy-Systeme (RE-Import, Konsolidierung, DB-Sync, Variant-Entwicklung & Verifikation)**
+15. **Kapitel 14 — Quantensichere Verschlüsselung (Post-Quantum Cryptography, NIST FIPS 203/204/205, Hybride Transition, PQC-Pipeline-Integration)**
+16. **Kapitel 15 — Workspace-Invite & Rollen-Delegation (JML Join-basiertes Einladen, OIDC-SSO-Integration, Status-Flow, E-Mail-Notification)**
+17. **Kapitel 16 — Zentraler SSO-Session-Broker (IDM als Identity Provider für alle Julyve-Dienste)**
 
 ---
 
@@ -52,4 +55,7 @@ Jedes Kapitel liegt als eigenständige Datei vor:
 | `12_harmonisierungs_protokoll.md` | Kapitel 11 — Harmonisierungs-Protokoll |
 | `13_agent_native_software.md` | Kapitel 12 — Agent-native Software |
 | `14_re_prozess.md` | Kapitel 13 — Der RE-Prozess (inkl. Konsolidierungs-Schritt 1.5) |
+| `15_quantensichere_verschluesselung.md` | Kapitel 14 — Quantensichere Verschlüsselung (PQC, NIST FIPS 203/204/205) |
+| `16_workspace_invite.md` | Kapitel 15 — Workspace-Invite & Rollen-Delegation |
+| `17_zentraler_sso_broker.md` | Kapitel 16 — Zentraler SSO-Session-Broker |
 

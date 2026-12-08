@@ -499,6 +499,8 @@ async def register(name: str, email: str, password: str,
     dev_mode = os.environ.get("AVS_DEV_MODE", "false").lower() == "true" or \
                os.environ.get("KI_DEV_MODE", "false").lower() == "true"
     is_internal = any(email.endswith(d) for d in (".local", ".test", ".dev", ".internal", ".localhost"))
+    # Zusätzliche Test-Domains die nie Mails bekommen sollen
+    is_internal = is_internal or any(d in email for d in ("logistik-test.de", "euploading.com", "example.invalid", "example.com"))
 
     if mail_enabled and not dev_mode and not is_internal:
         try:
@@ -568,7 +570,29 @@ async def verify_email(token: str) -> dict:
 
 
 def verify_token(token: str) -> dict:
-    """JWT prüfen. Gibt payload {sub, email, name, rolle, exp} zurück."""
+    """JWT prüfen. Gibt payload {sub, email, name, rolle, exp} zurück.
+
+    Dual-Algorithmus (Phase 1 Hybrid, konzept 15/§6.3): Kommt ein Token
+    mit alg "ES256+ML-DSA-65" herein, wird die Composite-Signatur
+    verifiziert (BEIDE Signaturen zwingend); alles andere läuft über den
+    Legacy-HS256-Pfad (python-jose). Alte Tokens bleiben bis zum Ablauf
+    gültig (Gradual Transition).
+    """
+    try:
+        header = json.loads(_b64url_segment_decode(
+            str(token).split(".")[0]))
+    except Exception:  # noqa: BLE001 - kein parsebarer Header -> Legacy-Pfad
+        header = {}
+    if header.get("alg") == _PQC_JWT_ALG:
+        from .pqc import PqcFehler, get_pqc_jwt_manager
+        manager = get_pqc_jwt_manager()
+        if manager is None:
+            raise AuthFehler("Token ungültig: Hybride PQC-Verifikation "
+                             "nicht verfügbar")
+        try:
+            return manager.verify_token(token)
+        except PqcFehler as e:
+            raise AuthFehler(f"Token ungültig: {e}")
     try:
         payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
     except JWTError as e:
@@ -795,8 +819,32 @@ def speichere_users(users: list[dict]) -> None:
 
 # ------------------------------------------------------------------ Intern
 
+# Hybrid-PQC-JWT (konzept/v009/15 Abschnitt 6.3, Phase 1 Composite):
+# Login-Tokens erhalten eine Composite-Signatur ES256 (P-256, 64 B) +
+# ML-DSA-65 (FIPS 204, 3309 B). Verifikation akzeptiert beides: hybride
+# Composite-Tokens und Legacy-HS256 (Gradual Transition, alte Tokens
+# bleiben bis zum Ablauf gueltig). Abschaltbar via KI_PQC_JWT=0/false/off.
+_PQC_JWT_ALG = "ES256+ML-DSA-65"
+
+
+def _pqc_jwt_aktiv() -> bool:
+    return os.environ.get("KI_PQC_JWT", "").strip().lower() not in \
+        ("0", "false", "off", "no")
+
+
+def _b64url_segment_decode(data: str) -> bytes:
+    import base64
+    return base64.urlsafe_b64decode(data + "=" * (-len(data) % 4))
+
+
 def _erstelle_token(user: dict) -> str:
-    """JWT für User erstellen (HS256, 24h Expiry)."""
+    """JWT für User erstellen.
+
+    Phase 1 Hybrid (konzept 15/§6.3): wenn das PQC-Modul verfuegbar ist,
+    wird ein Composite-Signiertes Token (ES256+ML-DSA-65) ausgestellt;
+    bei Initialisierungs-Fehler faellt dies transparent auf HS256 (Legacy)
+    zurueck, damit Authentifizierung nie blockiert.
+    """
     payload = {
         "sub": user["id"],
         "email": user["email"],
@@ -805,6 +853,19 @@ def _erstelle_token(user: dict) -> str:
         "exp": time.time() + JWT_EXPIRY_HOURS * 3600,
         "iat": time.time(),
     }
+    if _pqc_jwt_aktiv():
+        try:
+            from .pqc import get_pqc_jwt_manager
+            manager = get_pqc_jwt_manager()
+            if manager is not None:
+                claims = {k: payload[k]
+                          for k in ("sub", "email", "name", "rolle")
+                          if k in payload}
+                return manager.create_token(
+                    claims, ttl_sec=JWT_EXPIRY_HOURS * 3600)
+        except Exception as fehler:  # noqa: BLE001 - Auth darf nie blockieren
+            logger.warning("Hybrides PQC-JWT fehlgeschlagen -> "
+                           "HS256-Fallback: %s", fehler)
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
 
 

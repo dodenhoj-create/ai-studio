@@ -15,6 +15,12 @@ from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = Path(os.environ.get("KI_DATA_DIR", APP_DIR / "data"))
+# Konzept-Verzeichnis (voller Konzept-Kreislauf, docker-compose Volume-Mount):
+# erzeugte Konzepte werden von der Verfeinerungs-Pipeline als Markdown-Dateien
+# hier abgelegt (/app/konzept/v00X/SLUG.md). Im Container ist das der Bind-Mount
+# des Host-Verzeichnisses AI-Studio/konzept; außerhalb des Containers (Host-Dev,
+# Tests) existiert das Verzeichnis i.d.R. nicht und der Hook schreibt nichts.
+KI_KONZEPT_DIR = os.environ.get("KI_KONZEPT_DIR", "/app/konzept")
 
 def _lade_llm_config() -> dict:
     """llm_config.yaml laden (Hermes-Vorbild: zentrale Datei statt ENV-Wüste).

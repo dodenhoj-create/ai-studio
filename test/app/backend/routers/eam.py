@@ -1853,7 +1853,17 @@ async def get_inventory_node(
             workspace_id,
             node_id,
         )
-        revisions = [_row_zu_dict(r, workspace_id) for r in rev_rows]
+        revisions = []
+        for r in rev_rows:
+            d = _row_zu_dict(r, workspace_id)
+            # Audit-Trail (t_auditrail): patch jsonb kommt ohne Codec als str —
+            # für die API zum Array normalisieren (Feld-Diff der Full View).
+            if isinstance(d.get("patch"), str):
+                try:
+                    d["patch"] = json.loads(d["patch"])
+                except (ValueError, json.JSONDecodeError):
+                    pass
+            revisions.append(d)
 
         return {
             "node": node,
@@ -2185,7 +2195,7 @@ async def delete_node(
             UPDATE architecture_nodes
                SET deleted_at = NOW(), updated_by = $3::uuid
              WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL
-             RETURNING id
+             RETURNING id, rev
             """,
             workspace_id,
             uuid_mod.UUID(node_id),
@@ -2193,6 +2203,19 @@ async def delete_node(
         )
         if row is None:
             raise HTTPException(404, f"Knoten {node_id} nicht gefunden")
+
+        # Audit-Trail: die Soft-Delete-Revision (Trigger-Typ 'UPDATE', patch
+        # bleibt NULL) kenntlich als DELETE machen (t_auditrail).
+        await conn.execute(
+            """
+            UPDATE architecture_node_revisions
+               SET change_type = 'DELETE'
+             WHERE workspace_id = $1 AND node_id = $2 AND rev = $3
+            """,
+            workspace_id,
+            uuid_mod.UUID(node_id),
+            int(row["rev"]),
+        )
 
         # Relationships (edges zu/von dem Node) mit-soft-löschen (§2.1:
         # architecture_edges trägt dieselbe deleted_at-Spalte).
@@ -2217,6 +2240,123 @@ async def delete_node(
             "id": node_id,
             "edges_geloescht": len(kanten),
         }
+
+
+# =============================================================================
+# Audit-Trail: Feld-Diff für die Revisions-Historie (patch-Spalte t_auditrail)
+#
+# Der trg_node_audit-Trigger schreibt jede UPDATE-Revision mit patch=NULL.
+# Der app-seitige Feld-Diff (alt → neu pro geändertem Feld, inkl. Säule)
+# wird in patch_node gebaut und nach dem UPDATE in die Revision nachgezogen.
+# =============================================================================
+
+# Reihenfolge = Display-Reihenfolge im patch-JSON (FullViewPage §10).
+_PATCH_SKALAR_FELDER = [
+    "name", "description", "category",
+    "status", "lx_state",
+    "business_criticality", "application_type", "kritis_status",
+    "personal_data_processing", "rto", "rpo",
+    "lx_ai_usage", "lx_ai_risk", "lx_ai_type",
+    "pii_classification",
+]
+
+# Feldname → Säule (Business / Data / IT / AI) für die Änderungshistorie.
+_FELD_SAEULE: dict[str, str] = {
+    "name": "Grunddaten",
+    "description": "Grunddaten",
+    "category": "Grunddaten",
+    "na_fields": "Grunddaten",
+    "status": "Lifecycle",
+    "lx_state": "Lifecycle",
+    "lx_milestones": "Lifecycle",
+    "business_criticality": "Business",
+    "application_type": "Business",
+    "kritis_status": "Business",
+    "personal_data_processing": "Data",
+    "rto": "IT",
+    "rpo": "IT",
+    "lx_ai_usage": "AI",
+    "lx_ai_risk": "AI",
+    "lx_ai_type": "AI",
+    "ai_act_meta": "AI",
+    "pii_classification": "AI",
+}
+
+
+def _saeule_fuer_feld(feld: str) -> str:
+    """Säule für ein Feld inkl. Präfix-Regeln (properties.*, ai_act_meta.*)."""
+    if feld in _FELD_SAEULE:
+        return _FELD_SAEULE[feld]
+    basis = feld.split(".", 1)[0]
+    if basis.startswith("business_") or basis.startswith("ownership_"):
+        return "Business"
+    if basis.startswith("data_"):
+        return "Data"
+    if basis.startswith("it_"):
+        return "IT"
+    if basis.startswith("ai_") or basis.startswith("ai_act"):
+        return "AI"
+    return _FELD_SAEULE.get(basis, "Grunddaten")
+
+
+def _werte_gleich(alt: Any, neu: Any) -> bool:
+    """JSON-normalisierter Vergleich (dicts reihenfolge-insensitiv)."""
+    return (json.dumps(alt, sort_keys=True, default=str)
+            == json.dumps(neu, sort_keys=True, default=str))
+
+
+def _diff_wert(wert: Any) -> str:
+    """Wert als kompakter String für alt/neu im patch (dict/list → JSON)."""
+    if wert is None:
+        return ""
+    if isinstance(wert, (dict, list)):
+        return json.dumps(wert, ensure_ascii=False, default=str)
+    return str(wert)
+
+
+def _dict_felddiff(alt_dict: dict, neu_dict: dict,
+                   praefix: str, saeule: str) -> list[dict]:
+    """Key-weißer Diff zweier Dicts → patch-Einträge ({feld, saeule, alt, neu})."""
+    alt_dict = alt_dict or {}
+    neu_dict = neu_dict or {}
+    eintraege: list[dict] = []
+    for key in sorted(set(alt_dict) | set(neu_dict)):
+        a = alt_dict.get(key)
+        n = neu_dict.get(key)
+        if _werte_gleich(a, n):
+            continue
+        eintraege.append({
+            "feld": f"{praefix}.{key}",
+            "saeule": _saeule_fuer_feld(praefix),
+            "alt": _diff_wert(a),
+            "neu": _diff_wert(n),
+        })
+    return eintraege
+
+
+async def _revision_patch_nachziehen(
+    conn: asyncpg.Connection,
+    workspace_id: str,
+    node_id: str,
+    revision_rev: int,
+    patch_eintraege: list[dict],
+) -> None:
+    """patch-JSON in die Revision schreiben, die der Audit-Trigger soeben
+    eingefügt hat (Trigger schreibt selbst immer patch=NULL, Rev = NEW.rev
+    nach dem bump). Kein Insert: die Revision existiert bereits."""
+    if not patch_eintraege:
+        return
+    await conn.execute(
+        """
+        UPDATE architecture_node_revisions
+           SET patch = $3::jsonb
+         WHERE workspace_id = $1 AND node_id = $2 AND rev = $4
+        """,
+        workspace_id,
+        uuid_mod.UUID(node_id) if _ist_uuid(node_id) else node_id,
+        json.dumps(patch_eintraege, ensure_ascii=False, default=str),
+        int(revision_rev),
+    )
 
 
 # =============================================================================
@@ -2366,6 +2506,60 @@ async def patch_node(
                 params.append(wert)
                 p_idx += 1
 
+        # Audit-Trail (t_auditrail): Feld-Diff alt → neu vor dem UPDATE
+        # aus `current` (Alter Stand) und `body` (neue Werte) bauen. patch
+        # bleibt leer, wenn sich nichts wirklich geändert hat.
+        patch_eintraege: list[dict] = []
+        for feld in _PATCH_SKALAR_FELDER:
+            neu = getattr(body, feld, None)
+            if neu is None:
+                continue
+            alt = current.get(feld)
+            if _werte_gleich(alt, neu):
+                continue
+            patch_eintraege.append({
+                "feld": feld,
+                "saeule": _saeule_fuer_feld(feld),
+                "alt": _diff_wert(alt),
+                "neu": _diff_wert(neu),
+            })
+        if body.properties is not None:
+            patch_eintraege += _dict_felddiff(
+                current.get("properties") or {}, body.properties,
+                "properties", "Grunddaten")
+        if body.na_fields is not None and not _werte_gleich(
+                current.get("na_fields"), body.na_fields):
+            patch_eintraege.append({
+                "feld": "na_fields",
+                "saeule": "Grunddaten",
+                "alt": _diff_wert(current.get("na_fields")),
+                "neu": _diff_wert(body.na_fields),
+            })
+        if body.lx_milestones is not None and not _werte_gleich(
+                current.get("lx_milestones"), body.lx_milestones):
+            patch_eintraege.append({
+                "feld": "lx_milestones",
+                "saeule": "Lifecycle",
+                "alt": _diff_wert(current.get("lx_milestones")),
+                "neu": _diff_wert(body.lx_milestones),
+            })
+        if body.completed_score is not None and not _werte_gleich(
+                current.get("completion_score"), body.completed_score):
+            patch_eintraege.append({
+                "feld": "completion_score",
+                "saeule": "Grunddaten",
+                "alt": _diff_wert(current.get("completion_score")),
+                "neu": _diff_wert(body.completed_score),
+            })
+        if body.ai_act_meta is not None:
+            # Triage-Meta: Diff gegen den MERGED Stand (_ai_act_meta_aus_payload),
+            # da Payload-Felder fehlen dürfen (Alt-Feld bleibt erhalten).
+            gemerged = _ai_act_meta_aus_payload(
+                body.ai_act_meta, current.get("ai_act_meta"))
+            patch_eintraege += _dict_felddiff(
+                current.get("ai_act_meta") or {}, gemerged,
+                "ai_act_meta", "AI")
+
         # updated_by immer setzen
         user_uuid = user.get("id") if _ist_uuid(user.get("id", "")) else None
         set_clause.append(f"updated_by = ${p_idx}::uuid")
@@ -2397,6 +2591,11 @@ async def patch_node(
 
         if row is None:
             raise HTTPException(404, f"Knoten {node_id} nicht gefunden")
+
+        # Audit-Trail: Feld-Diff in die Revision des Audit-Triggers
+        # nachziehen (Trigger schreibt patch=NULL, rev = NEW.rev nach bump).
+        await _revision_patch_nachziehen(
+            conn, workspace_id, node_id, row["rev"], patch_eintraege)
 
         # Sprint 3.3: Cache-Invalidierung (Generation-Counter, O(1)).
         eam_cache.invalidate_workspace(workspace_id)
@@ -2855,6 +3054,78 @@ async def get_ownerships(
         )
         assignments = [_row_zu_dict(r, workspace_id) for r in rows]
 
+        # B7-Muster (Anzeige statt UUID): Anzeigenamen der zugewiesenen Owner
+        # auflösen (Fast-Path-Spalten ∪ Assignment-Owner). Das Full View zeigt
+        # Namen statt gekürzter IDs; Fehlversuch liefert leeres Mapping.
+        fast_owner_ids = {
+            node.get("business_owner_id"),
+            node.get("data_owner_id"),
+            node.get("it_owner_id"),
+            node.get("ai_owner_id"),
+        }
+        assign_owner_ids = {a.get("owner_user_id") for a in assignments}
+        owner_names = await _user_anzeigenamen(
+            conn, {str(i) for i in (fast_owner_ids | assign_owner_ids) if i})
+
+        # FullViewPage-Edit-Modus: wählbare Owner (User-Select) = Workspace-
+        # Members ∪ alle User, die im Workspace einen Pillar besitzen
+        # (Assignments + Fast-Path-Spalten). Namen via B7-Muster, Fallback
+        # kurze UUID.
+        try:
+            member_rows = await database.workspace_members_auflisten(
+                workspace_id, limit=200)
+        except Exception:  # noqa: BLE001 — Options-Feature darf nie 500n
+            member_rows = []
+        zeilen = await conn.fetch(
+            """
+            SELECT owner FROM (
+                SELECT owner_user_id AS owner
+                  FROM node_ownership_assignments
+                 WHERE workspace_id = $1
+                UNION
+                SELECT business_owner_id AS owner FROM architecture_nodes
+                 WHERE workspace_id = $1
+                UNION
+                SELECT data_owner_id AS owner FROM architecture_nodes
+                 WHERE workspace_id = $1
+                UNION
+                SELECT it_owner_id AS owner FROM architecture_nodes
+                 WHERE workspace_id = $1
+                UNION
+                SELECT ai_owner_id AS owner FROM architecture_nodes
+                 WHERE workspace_id = $1
+            ) t
+             WHERE owner IS NOT NULL
+            """,
+            workspace_id,
+        )
+        member_ids = {
+            str(m.get("user_id")) for m in member_rows if m.get("user_id")}
+        owner_pool_ids = {str(z["owner"]) for z in zeilen if z["owner"]}
+        # Instanz-User als Basispool: verliert ein User seine letzte Ownership,
+        # bleibt er dennoch wählbar (kleine Instanz — Owner-Auswahl darf das
+        # Nutzer-Verzeichnis sehen; Schreiben bleibt durch RLS geregelt).
+        try:
+            user_rows = await conn.fetch(
+                f"SELECT id::text AS uid FROM {_USERS_TABLE_REF} LIMIT 500")
+        except Exception:  # noqa: BLE001 — Options-Feature darf nie 500n
+            user_rows = []
+        user_pool_ids = {str(r["uid"]) for r in user_rows if r["uid"]}
+        alle_option_ids = {
+            i for i in (member_ids | owner_pool_ids | user_pool_ids)
+            if _ist_uuid(i)}
+        option_namen = await _user_anzeigenamen(conn, alle_option_ids)
+        # Reihenfolge: Members zuerst, dann Owner, dann der Rest (jeweils
+        # alphabetisch nach Anzeigename bzw. UUID).
+        leg1 = sorted(member_ids & alle_option_ids)
+        leg2 = sorted((owner_pool_ids & alle_option_ids) - member_ids)
+        leg3 = sorted(
+            (user_pool_ids & alle_option_ids) - member_ids - owner_pool_ids)
+        member_optionen = [
+            {"id": uid, "name": option_namen.get(uid) or uid[:8]} for uid in leg1]
+        weiter_optionen = [
+            {"id": uid, "name": option_namen.get(uid) or uid[:8]} for uid in leg2 + leg3]
+
         return {
             "node_id": node_id,
             "fast_path": {
@@ -2865,6 +3136,10 @@ async def get_ownerships(
                 "ownership_governance": node.get("ownership_governance"),
             },
             "assignments": assignments,
+            # B7-Muster: Owner-UUID → Anzeigename (View-Modus) + wählbare
+            # Owner (Edit-Modus, User-Select).
+            "owner_names": owner_names,
+            "owner_options": member_optionen + weiter_optionen,
         }
 
 
@@ -2893,7 +3168,44 @@ async def post_ownership(
         if not exists:
             raise HTTPException(404, f"Knoten {body.node_id} nicht gefunden")
 
+        # Upsert-Vorgänger: ist der Pillar bereits besetzt und wechselt
+        # der Owner, wandert die ACCOUNTABLE-Subscription sonst als
+        # Residuum beim alten Owner zurück (DELETE-Branch des Triggers
+        # greift bei UPDATE nicht). Vorgänger-Subscription sauber löschen.
+        alter_owner = await conn.fetchval(
+            """
+            SELECT owner_user_id
+              FROM node_ownership_assignments
+             WHERE workspace_id::text = $1
+               AND node_id = $2
+               AND pillar::text = $3
+            """,
+            body.workspace_id,
+            body.node_id,
+            body.pillar,
+        )
+        if alter_owner is not None and str(alter_owner) != body.owner_user_id:
+            await conn.execute(
+                """
+                DELETE FROM node_subscriptions
+                 WHERE workspace_id::text = $1
+                   AND node_id = $2
+                   AND user_id::text = $3
+                   AND raci_role = 'ACCOUNTABLE'
+                   AND custom_role_detail::text = $4
+                """,
+                body.workspace_id,
+                body.node_id,
+                str(alter_owner),
+                body.pillar,
+            )
+
         try:
+            # ON CONFLICT (uq_node_pillar_per_workspace): erneutes Zuweisen
+            # eines besetzten Pillars ersetzt den Owner (Upsert) — der
+            # RACI-Sync-Trigger feuert auch bei UPDATE (Fast-Path-Spalten +
+            # Governance-Patch + Subscription-Upsert). Vorher 409 auf
+            # UniqueViolationError, was jede Owner-Änderung unmöglich machte.
             row = await conn.fetchrow(
                 """
                 INSERT INTO node_ownership_assignments (
@@ -2901,6 +3213,16 @@ async def post_ownership(
                     owning_user_group_id, signoff_state, signoff_comment, valid_until,
                     assigned_by_user_id
                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                ON CONFLICT (workspace_id, node_id, pillar) DO UPDATE SET
+                    owner_user_id = EXCLUDED.owner_user_id,
+                    deputy_user_id = EXCLUDED.deputy_user_id,
+                    owning_user_group_id = EXCLUDED.owning_user_group_id,
+                    signoff_state = EXCLUDED.signoff_state,
+                    signoff_comment = EXCLUDED.signoff_comment,
+                    valid_until = EXCLUDED.valid_until,
+                    assigned_by_user_id = EXCLUDED.assigned_by_user_id,
+                    is_inherited = FALSE,
+                    updated_at = NOW()
                 RETURNING id, workspace_id, node_id, pillar, owner_user_id,
                           deputy_user_id, owning_user_group_id, is_inherited,
                           inherited_from_node_id, signoff_state, signoff_timestamp,
@@ -2918,8 +3240,6 @@ async def post_ownership(
                 body.valid_until,
                 user.get("id") if _ist_uuid(user.get("id", "")) else None,
             )
-        except asyncpg.exceptions.UniqueViolationError:
-            raise HTTPException(409, f"Owner für pillar {body.pillar} bereits vergeben")
         except asyncpg.exceptions.RaiseError as exc:
             raise HTTPException(400, str(exc)) from exc
         except asyncpg.exceptions.CheckViolationError as exc:

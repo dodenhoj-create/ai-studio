@@ -20,6 +20,11 @@ services:
       # Modelle und Limits ohne Rebuild austauschbar — File-Edit + Restart.
       # Priorität: ENV KI_LLM_* > llm_config.yaml > backend/config.py Defaults.
       - ./llm_config.yaml:/app/llm_config.yaml:ro
+      # Konzept-Verzeichnis (voller Konzept-Kreislauf): die Verfeinerungs-Pipeline
+      # schreibt erzeugte Konzepte als Markdown-Dateien nach /app/konzept/v00X/SLUG.md
+      # und /api/konzept-datei liest Quelldateien zum Anzeigen (Quelldatei-Links im
+      # DetailPanel). Read-Write, damit der Backend-Hook die Dateien anlegen kann.
+      - C:/Data/privat/AI/projekte/AI-Studio/konzept:/app/konzept
       # Dateien AUSSERHALB des Build-Contexts (./app), auf die Code-Objekte per
       # data.pfad verweisen (§18.10). Nur noch die Compose-Files selbst — der
       # tote Konzept-Mount (v003) ist entfernt: kein Code-Pfad liest /konzept.md,
@@ -49,6 +54,31 @@ services:
       # echte Desktop-A2A-Token hinterlegt; hier nur die Non-Secret-Defaults.
       - KI_MAIL_ENABLED=false
       - KI_FIRST_USER_ADMIN=true
+      # Julyve-IDM SSO (echtes SSO, backend/idm_sso.py): RS256-Tokens des
+      # IDM-Test (Port 8090 am Host, issuer-Claim bleibt http://localhost:8090)
+      # via JWKS validieren; Mapping via email_bidx; Auto-Provisioning an.
+      - KI_IDM_JWKS_URL=http://host.docker.internal:8090/api/auth/jwks
+      # Konzept v009 Kapitel 15 (Workspace-Invite): S2S-Credential + interner
+      # IDM-Endpunkt fuer join-invite / lookup / accept-Weiterleitung.
+      - KI_IDM_SERVICE_KEY=c827d8a45f4a0b5343ca889f68c8e86b97c386b26f3dfe1c
+      - KI_IDM_INTERNAL_URL=http://host.docker.internal:8090
+      - KI_IDM_ISSUERS=https://idm-test.julyve.de
+      - KI_IDM_AUTO_PROVISION=true
+      # Revocation-Konsistenz (idm.revoked): IDM /api/auth/verify nachfragen.
+      - KI_IDM_VERIFY_URL=http://host.docker.internal:8090/api/auth/verify
+      - KI_IDM_CHECK_VERIFY=true
+      # Konzept v009 Kapitel 16 (SSO-Session-Broker): OIDC Confidential Client
+      # 'aistudio' (clients.json im IDM, require_pkce=true). Browser-Zug ueber
+      # IDM_PUBLIC_URL (= Master-Session-Cookie-Host, iss-Claim), S2S ueber
+      # host.docker.internal. Redirect-URI muss EXAKT im IDM-Registry-Eintrag
+      # stehen. Secret aus .env (Interpolation, nicht hardcoden).
+      - OIDC_CLIENT_ID=aistudio
+      - OIDC_CLIENT_SECRET=${OIDC_CLIENT_SECRET:-}
+      - OIDC_IDM_PUBLIC_URL=https://idm-test.julyve.de
+      - OIDC_IDM_INTERNAL_URL=http://host.docker.internal:8090
+      - OIDC_ISSUER=https://idm-test.julyve.de
+      - OIDC_REDIRECT_URI=https://aistudio-test.julyve.de/api/auth/callback
+      - OIDC_POST_LOGOUT_REDIRECT_URI=https://test.julyve.de/
       # Phase 2: PostgreSQL (shared postgres_db Container in shared-ai-net).
       # ${POSTGRES_PASSWORD} kommt aus der Projekt-.env (Interpolation durch
       # docker compose) — nicht hartcodieren. Tables landen im Schema
