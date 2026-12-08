@@ -35,22 +35,12 @@ export default function LoginDialog({ onLogin }: { onLogin: () => void }) {
     setBusy(true)
     try {
       if (tab === 'login') {
-        const antwort = await api.authLogin(email.trim(), password)
-        setAuthToken(antwort.token)
-        // Name sofort für Kollaboration setzen — verhindert das window.prompt()
-        // Popup das vorher bei jedem Projekt-Öffnen auftauchte.
-        setzeCollabUserName(antwort.user.name)
-        try { window.localStorage.setItem('ki-dev-user', antwort.user.name) } catch { /* egal */ }
-        // Workspace automatisch setzen: ersten Workspace aus /me holen,
-        // sonst bleiben Dashboards/Inventory ohne Kontext → 401.
-        try {
-          const me = await api.authMe()
-          const ws = (me.user as { workspaces?: Array<{ workspace_id: string }> }).workspaces ?? []
-          if (ws.length > 0) {
-            window.localStorage.setItem('ki-dev-active-workspace', ws[0].workspace_id)
-          }
-        } catch { /* nicht kritisch — useLoadWorkspaces hat Fallback */ }
-        onLogin()
+        // Konzept v009 Kapitel 16.7.3 (Task 2.4): Kein lokales Passwort-
+        // Formular mehr — der Login laeuft ueber den zentralen IDM-OIDC-Flow
+        // (Top-Level-Navigation statt fetch). Nach dem Callback landet der
+        // Browser mit der BFF-Session (aistudio_session-Cookie) hier.
+        window.location.href = '/api/auth/login'
+        return
       } else {
         // B5-Fix: das Backend liefert bei Auto-Verify (KI_MAIL_ENABLED=false)
         // SOFORT ein Token mit — der Account ist ohne Mail-Klick aktiv.
@@ -143,7 +133,7 @@ export default function LoginDialog({ onLogin }: { onLogin: () => void }) {
         border: '1px solid #2a2e35', padding: 28, color: '#e8eaed',
       }}>
         <div style={{ fontSize: 20, fontWeight: 700, marginBottom: 4 }}>
-          🌳 KI-Entwicklung
+          🌳 Julyve AI Studio
         </div>
         <div style={{ fontSize: 12, color: '#6b7280', marginBottom: 20 }}>
           Vom Konzept zum Code — objektorientiert
@@ -222,8 +212,12 @@ export default function LoginDialog({ onLogin }: { onLogin: () => void }) {
             }}>{fehler}</div>
           )}
 
+          {/* Konzept v009 Kapitel 16: Login-Tab navigiert direkt in den OIDC-
+              Flow — KEIN Form-Submit (die required-Felder des Legacy-Formulars
+              wuerden sonst den Submit-Klick per HTML5-Validierung blocken). */}
           <button
-            type="submit"
+            type={tab === 'login' ? 'button' : 'submit'}
+            onClick={tab === 'login' ? () => { window.location.href = '/api/auth/login'; } : undefined}
             disabled={busy}
             data-testid="login-submit"
             style={{

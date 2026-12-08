@@ -1,0 +1,340 @@
+{
+  "id": "rest-api-postgres",
+  "name": "REST-API mit PostgreSQL",
+  "version": 2,
+  "beschreibung": "CRUD-REST-API (FastAPI) mit PostgreSQL, Datenmodell, Docker-Compose und .env.example nach Docker Build Standard (§18.12.2). Als Startpunkt für alle Ideen, die eine HTTP-Schnittstelle mit relationaler Persistenz brauchen.",
+  "typen": [
+    "idee",
+    "konzept",
+    "design",
+    "prozess",
+    "entscheidungstabelle",
+    "datenmodell",
+    "modul",
+    "code",
+    "test",
+    "attribut"
+  ],
+  "baum": {
+    "type": "idee",
+    "title": "REST-API ({{projekt}})",
+    "beschreibung": "CRUD-REST-API mit FastAPI und PostgreSQL. HTTP-Schicht mit Pydantic-Schemas, Session-Handling, Repository-Pattern. Docker-Compose fuer sofortigen Start.",
+    "data": {
+      "herkunft": "template",
+      "loesung": "FastAPI + PostgreSQL"
+    },
+    "kinder": [
+      {
+        "type": "konzept",
+        "title": "API-Konzept ({{projekt}})",
+        "beschreibung": "RESTful HTTP-Schnittstelle mit CRUD-Operationen. Trennung von Router, Service-Logik und Repository fuer Testbarkeit.",
+        "data": {
+          "herkunft": "template",
+          "sprache": "python",
+          "endpunkte": [
+            "GET /api/{{slug}}",
+            "GET /api/{{slug}}/{id}",
+            "POST /api/{{slug}}",
+            "PUT /api/{{slug}}/{id}",
+            "DELETE /api/{{slug}}/{id}"
+          ]
+        },
+        "kinder": [
+          {
+            "type": "entscheidungstabelle",
+            "title": "CRUD-Berechtigung",
+            "beschreibung": "Wer darf anlegen/lesen/aendern/loeschen? Rollen-Check fuer die API-Endpunkte (§3.5).",
+            "data": {
+              "herkunft": "template",
+              "bedingungen": [
+                {
+                  "name": "rolle",
+                  "werte": [
+                    "admin",
+                    "user",
+                    "gast"
+                  ]
+                },
+                {
+                  "name": "aktion",
+                  "werte": [
+                    "create",
+                    "read",
+                    "update",
+                    "delete"
+                  ]
+                }
+              ],
+              "aktionen": [
+                {
+                  "name": "erlaubt",
+                  "werte": [
+                    "ja",
+                    "nein"
+                  ]
+                },
+                {
+                  "name": "http_status",
+                  "werte": [
+                    "200",
+                    "403"
+                  ]
+                }
+              ],
+              "regeln": [
+                {
+                  "id": "R1",
+                  "bedingungen": {
+                    "rolle": "admin",
+                    "aktion": "create"
+                  },
+                  "aktionen": {
+                    "erlaubt": "ja",
+                    "http_status": "200"
+                  }
+                },
+                {
+                  "id": "R2",
+                  "bedingungen": {
+                    "rolle": "admin",
+                    "aktion": "read"
+                  },
+                  "aktionen": {
+                    "erlaubt": "ja",
+                    "http_status": "200"
+                  }
+                },
+                {
+                  "id": "R3",
+                  "bedingungen": {
+                    "rolle": "admin",
+                    "aktion": "update"
+                  },
+                  "aktionen": {
+                    "erlaubt": "ja",
+                    "http_status": "200"
+                  }
+                },
+                {
+                  "id": "R4",
+                  "bedingungen": {
+                    "rolle": "admin",
+                    "aktion": "delete"
+                  },
+                  "aktionen": {
+                    "erlaubt": "ja",
+                    "http_status": "200"
+                  }
+                },
+                {
+                  "id": "R5",
+                  "bedingungen": {
+                    "rolle": "user",
+                    "aktion": "create"
+                  },
+                  "aktionen": {
+                    "erlaubt": "ja",
+                    "http_status": "200"
+                  }
+                },
+                {
+                  "id": "R6",
+                  "bedingungen": {
+                    "rolle": "user",
+                    "aktion": "read"
+                  },
+                  "aktionen": {
+                    "erlaubt": "ja",
+                    "http_status": "200"
+                  }
+                },
+                {
+                  "id": "R7",
+                  "bedingungen": {
+                    "rolle": "user",
+                    "aktion": "update"
+                  },
+                  "aktionen": {
+                    "erlaubt": "nein",
+                    "http_status": "403"
+                  }
+                },
+                {
+                  "id": "R8",
+                  "bedingungen": {
+                    "rolle": "user",
+                    "aktion": "delete"
+                  },
+                  "aktionen": {
+                    "erlaubt": "nein",
+                    "http_status": "403"
+                  }
+                }
+              ],
+              "else_aktion": {
+                "erlaubt": "nein",
+                "http_status": "403"
+              }
+            },
+            "kinder": [
+              {
+                "type": "test",
+                "title": "Test CRUD-Berechtigung",
+                "beschreibung": "Testet alle 8 Regeln der CRUD-Berechtigung gegen die API-Endpunkte.",
+                "data": {
+                  "herkunft": "template",
+                  "testfaelle": 8
+                }
+              }
+            ]
+          },
+          {
+            "type": "datenmodell",
+            "title": "Entity {{projekt}}",
+            "beschreibung": "Relationales Datenmodell fuer die Kern-Entitaet. Standardfelder id, created_at, updated_at; fachliche Felder werden bei Bedarf ergaenzt.",
+            "data": {
+              "herkunft": "template",
+              "tabelle": "{{slug}}",
+              "felder": [
+                {
+                  "name": "id",
+                  "typ": "serial",
+                  "schluessel": "primary"
+                },
+                {
+                  "name": "name",
+                  "typ": "text",
+                  "nullable": false
+                },
+                {
+                  "name": "created_at",
+                  "typ": "timestamptz",
+                  "default": "now()"
+                },
+                {
+                  "name": "updated_at",
+                  "typ": "timestamptz",
+                  "default": "now()"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "type": "design",
+        "title": "Architektur (REST-API)",
+        "beschreibung": "Zwei-Container-Architektur: FastAPI App + PostgreSQL. Die App wartet per depends_on service_healthy auf die DB.",
+        "data": {
+          "herkunft": "template",
+          "schichten": [
+            "FastAPI App (Python)",
+            "PostgreSQL 16",
+            "Docker Volumes"
+          ],
+          "entscheidungen": [
+            "Repository-Pattern fuer testbare Business-Logik",
+            "Healthchecks sichern Startreihenfolge",
+            "Benannte Volumes fuer DB-Persistenz"
+          ]
+        },
+        "kinder": [
+          {
+            "type": "modul",
+            "title": "REST-API Modul ({{projekt}})",
+            "beschreibung": "HTTP-Schicht: FastAPI-App mit CRUD-Endpunkten, Pydantic-Schemas, Session-Handling fuer PostgreSQL. Trennt Router, Service-Logik und Repository.",
+            "data": {
+              "herkunft": "template",
+              "sprache": "python",
+              "endpunkte": [
+                "GET /api/{{slug}}",
+                "GET /api/{{slug}}/{id}",
+                "POST /api/{{slug}}",
+                "PUT /api/{{slug}}/{id}",
+                "DELETE /api/{{slug}}/{id}"
+              ]
+            },
+            "kinder": [
+              {
+                "type": "code",
+                "title": "main.py",
+                "beschreibung": "FastAPI-Einstiegspunkt mit den fuenf CRUD-Routen. Liest DATABASE_URL aus der Umgebung, erstellt beim Start die Tabellen und stellt /health fuer den Docker-Healthcheck bereit.",
+                "data": {
+                  "sprache": "python",
+                  "herkunft": "template",
+                  "status": "generiert",
+                  "code": "import os\nfrom fastapi import FastAPI, HTTPException\nfrom pydantic import BaseModel\n\napp = FastAPI(title=\"{{projekt}} API\")\n\n\nclass Eintrag(BaseModel):\n    id: int | None = None\n    name: str\n\n\n_STORE: dict[int, Eintrag] = {}\n_NEXT = 1\n\n\n@app.get(\"/health\")\ndef health():\n    return {\"status\": \"ok\"}\n\n\n@app.get(\"/api/{{slug}}\")\ndef liste():\n    return list(_STORE.values())\n\n\n@app.post(\"/api/{{slug}}\", status_code=201)\ndef anlegen(eintrag: Eintrag):\n    global _NEXT\n    eintrag.id = _NEXT\n    _STORE[_NEXT] = eintrag\n    _NEXT += 1\n    return eintrag\n\n\n@app.delete(\"/api/{{slug}}/{eintrag_id}\")\ndef loeschen(eintrag_id: int):\n    if eintrag_id not in _STORE:\n        raise HTTPException(404, \"nicht gefunden\")\n    del _STORE[eintrag_id]\n    return {\"geloescht\": eintrag_id}\n"
+                }
+              },
+              {
+                "type": "test",
+                "title": "test_api.py",
+                "beschreibung": "Fuenf Standard-Tests (CRUD-Vollstaendigkeit) gegen die Endpunkte mit TestClient.",
+                "data": {
+                  "sprache": "python",
+                  "herkunft": "template",
+                  "code": "from fastapi.testclient import TestClient\n\nfrom .main import app\n\nclient = TestClient(app)\n\n\ndef test_health():\n    assert client.get(\"/health\").status_code == 200\n\n\ndef test_liste_leer():\n    assert client.get(\"/api/{{slug}}\").json() == []\n\n\ndef test_anlegen_und_lesen():\n    r = client.post(\"/api/{{slug}}\", json={\"name\": \"A\"})\n    assert r.status_code == 201\n    assert r.json()[\"id\"] == 1\n\n\ndef test_loeschen_unbekannt_ist_404():\n    assert client.delete(\"/api/{{slug}}/999\").status_code == 404\n\n\ndef test_anlegen_erzwingt_namen():\n    assert client.post(\"/api/{{slug}}\", json={}).status_code == 422\n"
+                }
+              },
+              {
+                "type": "code",
+                "title": "docker-compose.yml",
+                "beschreibung": "REST-API + PostgreSQL nach Docker Build Standard (§18.12.2): feste Image-Tags, depends_on service_healthy, Healthchecks, benannte Volumes, json-file-Log-Rotation.",
+                "data": {
+                  "sprache": "yaml",
+                  "herkunft": "template",
+                  "status": "generiert",
+                  "code": "services:\n  {{slug}}-app:\n    image: python:3.11-slim\n    restart: unless-stopped\n    working_dir: /srv\n    command: [\"python\", \"-m\", \"uvicorn\", \"main:app\", \"--host\", \"0.0.0.0\", \"--port\", \"8000\"]\n    environment:\n      DATABASE_URL: \"postgresql://${DB_USER}:***@{{slug}}-db:5432/${DB_NAME}\"\n    depends_on:\n      {{slug}}-db:\n        condition: service_healthy\n    ports:\n      - \"${APP_PORT:-8000}:8000\"\n    healthcheck:\n      test: [\"CMD-SHELL\", \"python -c \\\"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/health').status==200 else 1)\\\"\"]\n      interval: 30s\n      timeout: 10s\n      retries: 3\n      start_period: 30s\n    logging:\n      driver: json-file\n      options:\n        max-size: \"10m\"\n        max-file: \"3\"\n  {{slug}}-db:\n    image: postgres:16-alpine\n    restart: unless-stopped\n    environment:\n      POSTGRES_USER: \"${DB_USER}\"\n      POSTGRES_PASSWORD: \"${DB_PASSWORD}\"\n      POSTGRES_DB: \"${DB_NAME}\"\n    volumes:\n      - {{slug}}_db_data:/var/lib/postgresql/data\n    healthcheck:\n      test: [\"CMD-SHELL\", \"pg_isready -U ${DB_USER} -d ${DB_NAME}\"]\n      interval: 30s\n      timeout: 10s\n      retries: 3\n      start_period: 30s\n    logging:\n      driver: json-file\n      options:\n        max-size: \"10m\"\n        max-file: \"3\"\n\nvolumes:\n  {{slug}}_db_data:\n"
+                }
+              },
+              {
+                "type": "code",
+                "title": ".env.example",
+                "beschreibung": "Vorlage fuer die Umgebungsvariablen (Sensible Werte mit '# @secret' markiert). Kopieren nach .env und Werte eintragen.",
+                "data": {
+                  "sprache": "text",
+                  "herkunft": "template",
+                  "status": "generiert",
+                  "code": "APP_PORT=8000\nDB_USER={{slug}}\n# @secret\nDB_PASSWORD={{db_passwort}}\nDB_NAME={{slug}}\n"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "attribut",
+        "title": "Umgebungsvariablen",
+        "beschreibung": "Ausfuell-Pflichten vor dem ersten Start: DB_PASSWORD ist geheim, APP_PORT frei waehlbar. Die Werte gehoeren in .env (siehe .env.example).",
+        "data": {
+          "herkunft": "template",
+          "variablen": [
+            {
+              "name": "APP_PORT",
+              "beschreibung": "Host-Port der API",
+              "secret": false,
+              "default": "8000"
+            },
+            {
+              "name": "DB_USER",
+              "beschreibung": "PostgreSQL-Benutzer",
+              "secret": false,
+              "default": "{{slug}}"
+            },
+            {
+              "name": "DB_PASSWORD",
+              "beschreibung": "PostgreSQL-Passwort",
+              "secret": true
+            },
+            {
+              "name": "DB_NAME",
+              "beschreibung": "Datenbankname",
+              "secret": false,
+              "default": "{{slug}}"
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

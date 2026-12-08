@@ -1,0 +1,151 @@
+{
+  "id": "wiki-cms",
+  "name": "Wiki/CMS",
+  "version": 2,
+  "beschreibung": "Wiki.js als Dokumentations-Plattform mit PostgreSQL — vereinfachte, anpassbare Fassung des Blueprint-Volltreffers (§18.12). Statt die ganze Hierarchie zu bauen, erhaelt man direkt die lauffaehigen SBB-Artefakte plus ein Modul fuer die eigene Anpassung.",
+  "typen": ["idee", "konzept", "design", "prozess", "entscheidungstabelle", "datenmodell", "modul", "code", "test", "attribut"],
+  "baum": {
+    "type": "idee",
+    "title": "Wiki/CMS ({{projekt}})",
+    "beschreibung": "Wiki.js 2 als Redaktions-Plattform: Markdown-Seiten, Rechte je Gruppe, Volltextsuche. PostgreSQL haelt Inhalte, Seitenversionen und Benutzer. Anpassung laeuft ueber eigenes Theme und die Admin-Oberflaeche — kein eigenes Backend noetig.",
+    "data": {
+      "herkunft": "template",
+      "loesung": "Wiki.js (OSS)",
+      "komponenten": ["Wiki.js App (Port 3000)", "PostgreSQL 16", "Persistenz-Volumes fuer DB und Inhalte"]
+    },
+    "kinder": [
+      {
+        "type": "konzept",
+        "title": "Wissensverwaltung (Wiki.js)",
+        "beschreibung": "Zentrale Wissensdatenbank fuer Teams: Versionierte Markdown-Seiten, Suchfunktion, gruppenbasierte Rechte. Kein eigenes Backend noetig — Anpassung ueber Theme und Admin-UI.",
+        "data": {
+          "herkunft": "template"
+        },
+        "kinder": [
+          {
+            "type": "entscheidungstabelle",
+            "title": "Zugriffskontrolle (admin/editor/reader)",
+            "beschreibung": "Rollenbasierter Zugriff auf Wiki-Seiten: admin darf alles, editor darf lesen und schreiben, reader darf nur lesen.",
+            "data": {
+              "herkunft": "template",
+              "bedingungen": [
+                {"name": "rolle", "werte": ["admin", "editor", "reader"]},
+                {"name": "aktion", "werte": ["read", "write", "delete", "admin"]}
+              ],
+              "aktionen": [
+                {"name": "erlaubt", "werte": ["ja", "nein"]}
+              ],
+              "regeln": [
+                {"id": "R1", "bedingungen": {"rolle": "admin", "aktion": "read"}, "aktionen": {"erlaubt": "ja"}},
+                {"id": "R2", "bedingungen": {"rolle": "admin", "aktion": "write"}, "aktionen": {"erlaubt": "ja"}},
+                {"id": "R3", "bedingungen": {"rolle": "admin", "aktion": "delete"}, "aktionen": {"erlaubt": "ja"}},
+                {"id": "R4", "bedingungen": {"rolle": "admin", "aktion": "admin"}, "aktionen": {"erlaubt": "ja"}},
+                {"id": "R5", "bedingungen": {"rolle": "editor", "aktion": "read"}, "aktionen": {"erlaubt": "ja"}},
+                {"id": "R6", "bedingungen": {"rolle": "editor", "aktion": "write"}, "aktionen": {"erlaubt": "ja"}},
+                {"id": "R7", "bedingungen": {"rolle": "editor", "aktion": "delete"}, "aktionen": {"erlaubt": "nein"}},
+                {"id": "R8", "bedingungen": {"rolle": "editor", "aktion": "admin"}, "aktionen": {"erlaubt": "nein"}},
+                {"id": "R9", "bedingungen": {"rolle": "reader", "aktion": "read"}, "aktionen": {"erlaubt": "ja"}},
+                {"id": "R10", "bedingungen": {"rolle": "reader", "aktion": "write"}, "aktionen": {"erlaubt": "nein"}},
+                {"id": "R11", "bedingungen": {"rolle": "reader", "aktion": "delete"}, "aktionen": {"erlaubt": "nein"}},
+                {"id": "R12", "bedingungen": {"rolle": "reader", "aktion": "admin"}, "aktionen": {"erlaubt": "nein"}}
+              ],
+              "else_aktion": {"erlaubt": "nein"}
+            },
+            "kinder": [
+              {
+                "type": "test",
+                "title": "Test Zugriffskontrolle",
+                "beschreibung": "Testet alle Regeln der Zugriffskontroll-Tabelle gegen die Wiki.js-Berechtigungslogik.",
+                "data": {
+                  "herkunft": "template",
+                  "testfaelle": 12
+                }
+              }
+            ]
+          },
+          {
+            "type": "datenmodell",
+            "title": "PostgreSQL Schema (Wiki.js)",
+            "beschreibung": "Wiki.js-interne Datenbankstruktur: Seiten, Versionen, Benutzer, Gruppen. Wird von Wiki.js selbst verwaltet, kein eigenes Schema noetig.",
+            "data": {
+              "herkunft": "template",
+              "tabelle": "pages",
+              "felder": [
+                {"name": "id", "typ": "serial", "schluessel": "primary"},
+                {"name": "title", "typ": "text", "nullable": false},
+                {"name": "content", "typ": "text", "nullable": false},
+                {"name": "author_id", "typ": "integer", "nullable": false},
+                {"name": "created_at", "typ": "timestamptz", "default": "now()"},
+                {"name": "updated_at", "typ": "timestamptz", "default": "now()"}
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "type": "design",
+        "title": "Architektur (Wiki.js)",
+        "beschreibung": "Zwei-Container-Architektur: Wiki.js App + PostgreSQL. Persistenz ueber benannte Volumes. Healthchecks sichern Startreihenfolge.",
+        "data": {
+          "herkunft": "template",
+          "schichten": ["Wiki.js App (Node.js)", "PostgreSQL 16", "Docker Volumes"],
+          "entscheidungen": [
+            "Kein eigenes Backend — Wiki.js verwaltet Inhalte und Auth selbst",
+            "depends_on mit service_healthy fuer sichere Startreihenfolge",
+            "Benannte Volumes fuer DB-Persistenz"
+          ]
+        },
+        "kinder": [
+          {
+            "type": "modul",
+            "title": "Docker-Setup (Wiki.js)",
+            "beschreibung": "Compose-Stack mit Wiki.js App und PostgreSQL. Enthaelt Healthchecks, Log-Rotation und benannte Volumes.",
+            "data": {
+              "herkunft": "template",
+              "sprache": "yaml",
+              "komponenten": ["Wiki.js App (Port 3000)", "PostgreSQL 16", "Persistenz-Volumes fuer DB und Inhalte"]
+            },
+            "kinder": [
+              {
+                "type": "code",
+                "title": "docker-compose.yml",
+                "beschreibung": "Wiki.js + PostgreSQL nach Docker Build Standard (§18.12.2): App wartet per depends_on service_healthy auf die DB, Healthchecks, benannte Volumes, json-file-Log-Rotation.",
+                "data": {
+                  "sprache": "yaml",
+                  "herkunft": "template",
+                  "status": "generiert",
+                  "code": "services:\n  {{slug}}-wiki:\n    image: requarks/wiki:2.5.307\n    restart: unless-stopped\n    depends_on:\n      {{slug}}-db:\n        condition: service_healthy\n    environment:\n      DB_TYPE: postgres\n      DB_HOST: \"{{slug}}-db\"\n      DB_PORT: \"5432\"\n      DB_USER: \"${DB_USER}\"\n      DB_PASS: \"${DB_PASSWORD}\"\n      DB_NAME: \"${DB_NAME}\"\n    ports:\n      - \"${APP_PORT:-3000}:3000\"\n    healthcheck:\n      test: [\"CMD-SHELL\", \"wget -q -O /dev/null http://localhost:3000/ || exit 1\"]\n      interval: 30s\n      timeout: 10s\n      retries: 3\n      start_period: 30s\n    logging:\n      driver: json-file\n      options:\n        max-size: \"10m\"\n        max-file: \"3\"\n  {{slug}}-db:\n    image: postgres:16-alpine\n    restart: unless-stopped\n    environment:\n      POSTGRES_USER: \"${DB_USER}\"\n      POSTGRES_PASSWORD: \"${DB_PASSWORD}\"\n      POSTGRES_DB: \"${DB_NAME}\"\n    volumes:\n      - {{slug}}_db_data:/var/lib/postgresql/data\n    healthcheck:\n      test: [\"CMD-SHELL\", \"pg_isready -U ${DB_USER} -d ${DB_NAME}\"]\n      interval: 30s\n      timeout: 10s\n      retries: 3\n      start_period: 30s\n    logging:\n      driver: json-file\n      options:\n        max-size: \"10m\"\n        max-file: \"3\"\n\nvolumes:\n  {{slug}}_db_data:\n"
+                }
+              },
+              {
+                "type": "code",
+                "title": ".env.example",
+                "beschreibung": "Vorlage fuer die Datenbank-Zugangsdaten. DB_PASSWORD ist geheim ('# @secret').",
+                "data": {
+                  "sprache": "text",
+                  "herkunft": "template",
+                  "status": "generiert",
+                  "code": "APP_PORT=3000\nDB_USER={{slug}}\n# @secret\nDB_PASSWORD={{db_passwort}}\nDB_NAME={{slug}}\n"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "attribut",
+        "title": "Umgebungsvariablen",
+        "beschreibung": "Ausfuell-Pflichten vor dem ersten Start. DB_PASSWORD gehoert in .env (siehe .env.example).",
+        "data": {
+          "herkunft": "template",
+          "variablen": [
+            {"name": "APP_PORT", "beschreibung": "Host-Port von Wiki.js", "secret": false, "default": "3000"},
+            {"name": "DB_USER", "beschreibung": "PostgreSQL-Benutzer", "secret": false, "default": "{{slug}}"},
+            {"name": "DB_PASSWORD", "beschreibung": "PostgreSQL-Passwort", "secret": true},
+            {"name": "DB_NAME", "beschreibung": "Datenbankname", "secret": false, "default": "{{slug}}"}
+          ]
+        }
+      }
+    ]
+  }
+}

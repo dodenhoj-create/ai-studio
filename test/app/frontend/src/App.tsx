@@ -23,6 +23,7 @@ import ImportDialog from './ImportDialog'
 import KindObjektDialog from './KindObjektDialog'
 import LoginDialog from './LoginDialog'
 import VerifyView from './VerifyView'
+import AcceptInvite from './AcceptInvite'
 import TemplateDialog from './TemplateDialog'
 import KanbanBoard from './KanbanBoard'
 import ProjektChat, { type AktionsStatus, type ToastArt } from './ProjektChat'
@@ -570,6 +571,17 @@ function istInventoryHash(hash: string): boolean {
   return hash === '#/inventory' || hash.startsWith('#/inventory?')
 }
 
+/**
+ * Dogfood F1: Herkunft der FullView aus dem Hash VOR dem FullView-Hash
+ * ableiten — '#/inventory' → Inventory, '#/landscape' → Landscape, alles
+ * andere (z.B. Dashboards) → '' = unklar (Fallback '#/landscape').
+ */
+function herkunftAusHash(hash: string): 'inventory' | 'landscape' | '' {
+  if (istInventoryHash(hash)) return 'inventory'
+  if (hash === '#/landscape') return 'landscape'
+  return ''
+}
+
 /** More-View (Sprint 4.2): das Modul steckt im Hash (#/more/todos). */
 interface MoreModulViewTag { art: 'more'; modul: MoreModul }
 type MoreModulView = MoreModulViewTag
@@ -1064,7 +1076,7 @@ export default function App() {
     let aktiv = true
     void (async () => {
       if (authToken()) {
-        // Token vorhanden → prüfen
+        // Token vorhanden → prüfen (HS256-Dual-Stack, Konzept 16.7.3 Schritt 2)
         try {
           const me = await api.authMe()
           if (aktiv) setUser(me.user)
@@ -1074,7 +1086,18 @@ export default function App() {
           if (aktiv) setAuthChecking(false)
         }
       } else {
-        // Kein Token → SSO via julyve_user Cookie versuchen
+        // Kein Token: ZUERST die OIDC-BFF-Session probieren (aistudio_session-
+        // Cookie nach dem IDM-Login, Konzept v009 Kapitel 16) — das Frontend
+        // speichert kein Rohtoken mehr, die Session lebt serverseitig.
+        try {
+          const bff = await api.authBffMe()
+          if (aktiv && bff.user) {
+            setUser(bff.user)
+            setAuthChecking(false)
+            return
+          }
+        } catch { /* keine BFF-Session → unten SSO-Alt-Pfad */ }
+        // Kein BFF-Cookie → SSO via julyve_user Cookie versuchen (Legacy)
         try {
           const sso = await api.authSso()
           if (aktiv && sso.token) {
@@ -1116,11 +1139,15 @@ export default function App() {
   const logout = useCallback(() => {
     clearAuthToken()
     setUser(null)
-    // B3-Fix: Der alte Redirect auf https://julyve.de/logout landete auf einer
-    // 404-Seite (Next.js-Prod-Domain hat kein /logout) — der User strandete
-    // verwirrt. Jetzt: Token entfernen + setUser(null) → LoginDialog wird
-    // sofort Vollbild angezeigt. Die julyve.de-SSO-Session wird best-effort
-    // im Hintergrund versucht (no-cors, Ergebnis egal) — fehlschlägt still.
+    // Konzept v009 Kapitel 16 (Single Logout): terminiert die Studio-BFF-
+    // Session UND leitet zum IDM-End-Session-Endpoint — dort wird die
+    // Master-Session beendet und der Back-Channel-Logout an Website/Wiki
+    // dispatched. Der Browser landet nach der IDM-Redirect-Kette wieder
+    // hier (post_logout_redirect_uri /) und sieht dann den LoginDialog.
+    try {
+      window.location.href = '/api/auth/logout'
+      return
+    } catch { /* egal */ }
     try {
       if (/(?:^|;\s*)julyve_user=/.test(document.cookie)) {
         fetch('https://julyve.de/logout', { mode: 'no-cors', credentials: 'include' })
@@ -1181,7 +1208,12 @@ export default function App() {
   const appShellContentRef = useRef<HTMLDivElement | null>(null)
   const navZu = (item: TopNavItem) => {
     if (item === 'more') window.location.hash = '#/more/todos'
-    else if (item === 'ai-studio') window.location.hash = '#/ai-studio'
+    else if (item === 'ai-studio') {
+      // Nav-Klick soll die Projektliste zeigen, nicht das letzte Projekt
+      // auto-öffnen (nur beim initialen Page-Load passiert das).
+      zurueckZurListe.current = true
+      window.location.hash = '#/ai-studio'
+    }
     else if (item === 'chat') window.location.hash = '#/chat'
     else if (item === 'ipd-projekte') window.location.hash = '#/projekte'
     else window.location.hash = `#/${item}`
@@ -1221,6 +1253,13 @@ export default function App() {
   // 'navigate'-Aktion wechselt die View, der Chat wird dabei neu gemountet und
   // würde seinen Verlauf samt Ausführungs-Badges sonst verlieren (§18.5).
   const [chatVerlauf, setChatVerlauf] = useState<ProjektChatEintrag[]>([])
+  // Dogfood F1: Herkunft der FullView (dynamischer Zurück-Link). Der Ref wird
+  // im hashchange-Handler / vom Command-Palette-Klick gesetzt, BEVOR die View
+  // auf 'fullview' wechselt — das Render liest ihn passend zum Wechsel.
+  const fvHerkunftRef = useRef<'inventory' | 'landscape' | 'search' | ''>('landscape')
+  // Merker: der letzte Route-Wechsel zur FullView kam aus der Command Palette
+  // (Global Search) — dann gewinnt 'search' über die Hash-Ableitung.
+  const fvPaletteKlickRef = useRef(false)
   const [chatAktionsStatus, setChatAktionsStatus] =
     useState<Record<string, AktionsStatus>>({})
   // Kartenstapel (§18.5b): pro Variantengruppe (Schlüssel = Parent-ID) die
@@ -1580,8 +1619,14 @@ export default function App() {
   }, [objektWaehlen])
 
   const zurueckZumDashboard = useCallback(() => {
-    // Wenn wir aus dem AI Studio kommen, zurück zur Projektliste (ai-studio),
-    // nicht zum Dashboard. Der Hash bleibt #/ai-studio.
+    // Schrittweise Zurück: wenn ein Objekt ausgewählt ist, zuerst nur
+    // die Auswahl aufheben (→ Projektbaum bleibt sichtbar). Erst beim
+    // zweiten Zurück-Klick geht es zur Projektliste.
+    if (auswahl) {
+      setAuswahl(null)
+      return
+    }
+    // Kein Objekt ausgewählt → zurück zur Projektliste (ai-studio).
     // Ref wird NACH dem Hash-Wechsel gesetzt (nicht davor), damit er
     // beim hashchange-Event noch true ist. Der setTimeout resettet ihn
     // erst im übernächsten Tick.
@@ -1602,7 +1647,7 @@ export default function App() {
     // Effect-Re-Registration (die den initial-Load-Handler erneut feuert)
     // abgeschlossen sind, bevor der Ref zurückgesetzt wird.
     setTimeout(() => { zurueckZurListe.current = false }, 50)
-  }, [])
+  }, [auswahl])
 
   const zumForum = useCallback(() => {
     setView('forum')
@@ -1746,7 +1791,7 @@ export default function App() {
         setAuswahl(null)
       }
     }
-    const onHashChange = () => {
+    const onHashChange = (ev: HashChangeEvent) => {
       const h = window.location.hash
       if (h === '#forum') {
         setView('forum')
@@ -1858,6 +1903,20 @@ export default function App() {
           void projektOeffnen(pid)
         }
       } else if (/^#\/inventory\/[^/]+\/[0-9a-f-]+$/.test(h)) {
+        // Dogfood F1: Herkunft für den dynamischen FullView-Zurück-Link.
+        // Palette-Klick (Global Search) hat die Herkunft schon gesetzt; sonst
+        // wird sie aus dem Hash ZUVOR abgeleitet. FullView→FullView (Wechsel
+        // zwischen Fact Sheets) behält die bisherige Herkunft.
+        if (fvPaletteKlickRef.current) {
+          fvPaletteKlickRef.current = false
+        } else {
+          const altHash = (() => {
+            try { return new URL(ev.oldURL).hash } catch { return '' }
+          })()
+          if (!/^#\/inventory\/[^/]+\//.test(altHash)) {
+            fvHerkunftRef.current = herkunftAusHash(altHash)
+          }
+        }
         const parts = h.slice(1).split('/')
         setView({ art: 'fullview', nodeId: parts[3] })
         setProjektId(null)
@@ -1950,6 +2009,19 @@ export default function App() {
     const onOpenEvent = () => setPaletteOffen(true)
     window.addEventListener('open-command-palette', onOpenEvent)
     return () => window.removeEventListener('open-command-palette', onOpenEvent)
+  }, [])
+  // Dogfood F1: 'ki-fullview-herkunft'-Event (GlobalSearchBar) — der nächste
+  // FullView-Route-Wechsel kommt aus der Global Search ('← Zurück' + History).
+  useEffect(() => {
+    const onHerkunft = (e: Event) => {
+      const detail = (e as CustomEvent).detail as string | undefined
+      if (detail === 'search') {
+        fvPaletteKlickRef.current = true
+        fvHerkunftRef.current = 'search'
+      }
+    }
+    window.addEventListener('ki-fullview-herkunft', onHerkunft)
+    return () => window.removeEventListener('ki-fullview-herkunft', onHerkunft)
   }, [])
   // Nach dem Anlegen: Baum neu laden, dann Projekt öffnen — sonst fehlt der
   // neue Root noch in baum.wurzeln und die Project-View findet keine Wurzel.
@@ -2158,6 +2230,22 @@ export default function App() {
   if (window.location.pathname.startsWith('/verify')) {
     return <VerifyView onLogin={() => window.location.reload()} />
   }
+  // Konzept v009 Kapitel 15 (Task 3.4): Accept-Invite-Seite vor dem Auth-Gate
+  // (Einladungs-Empfaenger sind bewusst NICHT eingeloggt).
+  if (window.location.pathname.startsWith('/auth/invite')) {
+    return <AcceptInvite />
+  }
+  // URL-Verankerung /w/{workspace_id}/chat (Konzept 15.4 Auto-Redirect):
+  // aktiven Workspace aus dem Pfad uebernehmen + in den Chat-View springen.
+  const _wsPfad = window.location.pathname.match(/^\/w\/([0-9a-fA-F-]{8,64})\/?/)
+  if (_wsPfad) {
+    try {
+      window.localStorage.setItem('ki-dev-active-workspace', _wsPfad[1])
+    } catch { /* egal */ }
+    window.history.replaceState({}, '',
+      '/' + window.location.search + (window.location.hash || '#/chat'))
+    if (!window.location.hash.includes('/')) window.location.hash = '#/chat'
+  }
   if (authChecking) {
     return (
       <div style={{
@@ -2226,6 +2314,9 @@ export default function App() {
         // Sprint 2.3: Klick auf EAM-Treffer → Full View Route (#/inventory/<type>/<id>).
         // node_type wird in der Palette nicht geführt — Hash akzeptiert beliebigen
         // Typ-Segment (Router parst nur die ID).
+        // Dogfood F1: dieser Wechsel kommt aus der Global Search → Zurück = '← Zurück'.
+        fvPaletteKlickRef.current = true
+        fvHerkunftRef.current = 'search'
         setPaletteOffen(false)
         window.location.hash = `#/inventory/none/${id}`
       }}
@@ -2244,7 +2335,11 @@ export default function App() {
     return (
       <AppShell contentRef={appShellContentRef}>
         {globalPalette}
-        <FullViewPage nodeId={view.nodeId} workspaceId={workspaceId} />
+        <FullViewPage
+          nodeId={view.nodeId}
+          workspaceId={workspaceId}
+          herkunft={fvHerkunftRef.current}
+        />
       </AppShell>
     )
   }
@@ -2417,7 +2512,6 @@ export default function App() {
             projekte={baum.wurzeln}
             oeffnen={id => void projektOeffnen(id)}
             erstellt={o => void projektErstellt(o)}
-            aktualisiert={() => void laden()}
             user={user}
           />
         )}
@@ -2578,11 +2672,12 @@ export default function App() {
       <AppShell topNav={globalTopNav('landscape', workspaceId)} contentRef={appShellContentRef}>
         <LandscapeExplorer
           workspaceId={workspaceId}
-          onNodeClick={(nodeId) => {
+          onNodeClick={(nodeId, nodeType) => {
             // Full View öffnen — derselbe Route-Pfad wie beim Command-Palette-
-            // Klick (#/inventory/<type>/<id>); Typ-Segment ist frei (Router liest
-            // nur die ID), deshalb 'none'.
-            window.location.hash = `#/inventory/none/${nodeId}`
+            // Klick (#/inventory/<type>/<id>); Dogfood F3: ECHTER node_type
+            // (Doppelklick im Graph/↗), Typ-Segment sonst 'none' (Router
+            // parst nur die ID).
+            window.location.hash = `#/inventory/${nodeType ? encodeURIComponent(nodeType) : 'none'}/${nodeId}`
           }}
         />
         {globalPalette}
@@ -2690,7 +2785,7 @@ export default function App() {
           fontFamily: 'system-ui, sans-serif',
           display: 'flex', alignItems: 'center', gap: 10,
         }}>
-          <span style={{ fontSize: 17, fontWeight: 700 }}>🌳 KI-Entwicklung</span>
+          <span style={{ fontSize: 17, fontWeight: 700 }}>🌳 Julyve AI Studio</span>
           <span style={{ fontSize: 12, color: '#6b7280' }}>
             Vom Konzept zum Code — objektorientiert
           </span>
@@ -2726,7 +2821,6 @@ export default function App() {
             projekte={baum.wurzeln}
             oeffnen={id => void projektOeffnen(id)}
             erstellt={o => void projektErstellt(o)}
-            aktualisiert={() => void laden()}
             user={user}
           />
         )}

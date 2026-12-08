@@ -4,19 +4,23 @@
 // Commercial use: 0.5% of annual IT OpEx. Contact: info@julyve.de
 
 /**
- * AiActEditor (Task t_b61098f8) — EU-AI-Act-Compliance-Felder pro Fact Sheet.
+ * AiActEditor (t_b61098f8) — EU-AI-Act-Compliance-Felder pro Fact Sheet.
  *
- * Datengetrieben aus der Feld-Registry (GET /api/eam/ai-act/fields):
- * ~88 Felder in 10 Gruppen (Kern, Conformity, Dokumentation, Post-Market,
- * Annex III, Art 5/6/50, AI Usage, DSGVO). Editoren je Typ:
- * enum → <select>, date → <input type=date>, sonst Textarea/Text.
+ * Direct-Manipulation-Neubau (Inline-Edit statt Save-Button): alle Felder
+ * sind IMMER editierbar. Jede Feld-Änderung plant 800 ms nach der letzten
+ * Eingabe einen Auto-Save (PATCH /api/eam/nodes/{id} mit dem KOMPLETTEN
+ * properties-Stand, rev-basiert). Der Speicherstatus läuft über
+ * onSpeicherStatus in den subtilen Indikator des FullView-Drawer-Headers
+ * (gelb "speichert…" → grün "gespeichert" → aus; rot bei Fehler).
  *
- * Speichern: PATCH /api/eam/nodes/{id} mit dem KOMPLETTEN properties-Stand
- * (optimistic concurrency via rev, Backend validiert die Enums).
+ * Die 10 Gruppen bleiben als Accordion aufklappbar.
  */
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { api, type AiActFeld, type AiActGruppe, type EamNode } from './api'
+
+/** Speicherstatus des Auto-Save (geteilt mit dem FullView-Indikator). */
+export type SpeicherStatus = 'idle' | 'laeuft' | 'ok' | 'fehler'
 
 const FELDER_LABEL: React.CSSProperties = {
   fontSize: 11,
@@ -65,22 +69,29 @@ const RISIKO_FARBE: Record<string, string> = {
   'minimal-risk': '#22c55e',
 }
 
-export default function AiActEditor({ node, workspaceId, onGespeichert, onToast }: {
+export default function AiActEditor({ node, workspaceId, onGespeichert, onSpeicherStatus }: {
   node: EamNode
   workspaceId: string
-  /** Nach erfolgreichem PATCH aufrufen (Full View neu laden). */
-  onGespeichert: () => void
-  /** Toast-Meldung (App-Level). */
-  onToast?: (text: string, art?: 'ok' | 'info' | 'fehler') => void
+  /** Nach erfolgreichem Auto-Save: FullView-Detail auffrischen (Revisions). */
+  onGespeichert?: () => void
+  /** Speicherstatus → subtiler Indikator im Drawer-Header. */
+  onSpeicherStatus?: (status: SpeicherStatus) => void
 }) {
   const [gruppen, setGruppen] = useState<AiActGruppe[]>([])
   const [felder, setFelder] = useState<AiActFeld[]>([])
   const [werte, setWerte] = useState<Record<string, unknown>>({})
   const [offeneGruppen, setOffeneGruppen] = useState<Record<string, boolean>>({
-    kern: true,
+    kern: false,
   })
-  const [busy, setBusy] = useState(false)
   const [geladen, setGeladen] = useState(false)
+
+  /** Node/Werte-Spiegel für den Debounce-Callback (kein Stale-Closure für rev). */
+  const nodeRef = useRef(node)
+  const werteRef = useRef(werte)
+  /** true zwischen letzter Feld-Eingabe und ihrer erfolgreichen Speicherung. */
+  const ungespeichertRef = useRef(false)
+  const letzteNodeIdRef = useRef(node.id)
+  const timerRef = useRef<number | null>(null)
 
   // Registry laden (einmal — statischer Katalog)
   useEffect(() => {
@@ -96,10 +107,23 @@ export default function AiActEditor({ node, workspaceId, onGespeichert, onToast 
     return () => { aktiv = false }
   }, [])
 
-  // Properties → lokale Editier-Werte
+  // Node-Spiegel aktualisieren (Timer-Callbacks lesen hier das frische rev)
+  useEffect(() => { nodeRef.current = node })
+
+  // Properties → lokale Editier-Werte. Während laufender Eingaben NICHT
+  // überschreiben (sonst frisst ein Detail-Reload zwischenzeitliche
+  // Tastenanschläge). Nach erfolgreichem Save bzw. bei Node-Wechsel Re-Sync.
   useEffect(() => {
-    setWerte({ ...(node.properties || {}) })
+    const idWechsel = letzteNodeIdRef.current !== node.id
+    if (ungespeichertRef.current && !idWechsel) return
+    ungespeichertRef.current = false
+    letzteNodeIdRef.current = node.id
+    werteRef.current = { ...(node.properties || {}) }
+    setWerte(werteRef.current)
   }, [node.id, node.properties])
+
+  // Debounce-Timer bei Unmount verwerfen (kein Save nach Dismount auslösen)
+  useEffect(() => () => { if (timerRef.current) window.clearTimeout(timerRef.current) }, [])
 
   const felderJeGruppe = useMemo(() => {
     const m: Record<string, AiActFeld[]> = {}
@@ -110,29 +134,57 @@ export default function AiActEditor({ node, workspaceId, onGespeichert, onToast 
   const risiko = typeof werte.lxEuAiActRisk === 'string'
     ? werte.lxEuAiActRisk : ''
 
-  const setzeWert = (key: string, wert: unknown) => {
-    setWerte((prev) => {
-      const next = { ...prev }
-      if (wert === '' || wert === null || wert === undefined) delete next[key]
-      else next[key] = wert
-      return next
-    })
+  /** Debounced Auto-Save: kompletter properties-Stand, rev-basiert. */
+  const speichereAutomatisch = async () => {
+    timerRef.current = null
+    const n = nodeRef.current
+    if (!n || !workspaceId) return
+    const gesendet = werteRef.current
+    onSpeicherStatus?.('laeuft')
+    const speicher = (basis: EamNode, properties: Record<string, unknown>): Promise<EamNode> =>
+      api.eamNodeUpdate(basis.id, workspaceId, { rev: basis.rev, properties })
+    const abschluss = (gesendetStand: Record<string, unknown>) => {
+      // Nur ohne zusätzliche Eingaben während des Saves ist der Stand
+      // synchron — sonst bleibt der Draft unspeichert (neuer Debounce folgt).
+      if (werteRef.current === gesendetStand) ungespeichertRef.current = false
+    }
+    try {
+      const aktualisiert = await speicher(n, gesendet)
+      nodeRef.current = aktualisiert
+      onSpeicherStatus?.('ok')
+      onGespeichert?.()
+      abschluss(gesendet)
+    } catch (e) {
+      // Rev-Konflikt (z.B. paralleler Auto-Save der Stammdaten): frischen
+      // Stand holen und genau EINMAL mit korrektem rev wiederholen.
+      const text = e instanceof Error ? e.message : String(e)
+      try {
+        if (!text.includes('rev=')) throw e
+        const frisch = await api.eamInventoryNode(n.id, workspaceId)
+        nodeRef.current = frisch.node
+        const erneutGesendet = werteRef.current
+        const nochmal = await speicher(frisch.node, erneutGesendet)
+        nodeRef.current = nochmal
+        onSpeicherStatus?.('ok')
+        onGespeichert?.()
+        abschluss(erneutGesendet)
+      } catch (e2) {
+        onSpeicherStatus?.('fehler')
+        console.warn('AI-Act-Auto-Save fehlgeschlagen:', e2)
+      }
+    }
   }
 
-  const speichern = async () => {
-    setBusy(true)
-    try {
-      await api.eamNodeUpdate(node.id, workspaceId, {
-        rev: node.rev,
-        properties: werte,
-      })
-      onToast?.('EU-AI-Act-Felder gespeichert.', 'ok')
-      onGespeichert()
-    } catch (e) {
-      onToast?.(e instanceof Error ? e.message : String(e), 'fehler')
-    } finally {
-      setBusy(false)
-    }
+  const setzeWert = (key: string, wert: unknown) => {
+    const next = { ...werteRef.current }
+    if (wert === '' || wert === null || wert === undefined) delete next[key]
+    else next[key] = wert
+    werteRef.current = next
+    setWerte(next)
+    ungespeichertRef.current = true
+    if (timerRef.current) window.clearTimeout(timerRef.current)
+    // 800 ms Debounce — speichert erst nach der letzten Eingabe.
+    timerRef.current = window.setTimeout(() => { void speichereAutomatisch() }, 800)
   }
 
   const feldEditor = (f: AiActFeld) => {
@@ -177,7 +229,9 @@ export default function AiActEditor({ node, workspaceId, onGespeichert, onToast 
 
   return (
     <div data-testid="aiact-editor">
-      {/* Kopf: Risiko-Badge + Speichern */}
+      {/* Kopf: Risiko-Badge + Feldmenge — KEIN Speichern-Button mehr
+          (Direct Manipulation: gespeichert wird automatisch; der Status
+          läuft in den Indikator oben rechts im Drawer-Header). */}
       <div style={{
         display: 'flex', alignItems: 'center', gap: 8, marginBottom: 14,
       }}>
@@ -193,21 +247,8 @@ export default function AiActEditor({ node, workspaceId, onGespeichert, onToast 
           </span>
         )}
         <span style={{ fontSize: 11, color: '#6b7280', flex: 1 }}>
-          {felder.length} Felder (LeanIX-QA-Modell)
+          {felder.length} Felder (LeanIX-QA-Modell) · speichert automatisch
         </span>
-        <button
-          type="button"
-          data-testid="aiact-speichern"
-          onClick={speichern}
-          disabled={busy}
-          style={{
-            fontSize: 12, fontWeight: 700, cursor: busy ? 'wait' : 'pointer',
-            color: '#fff', background: busy ? '#3d5175' : '#4c8bf5',
-            border: 'none', borderRadius: 6, padding: '6px 14px',
-          }}
-        >
-          {busy ? 'Speichere…' : '💾 Speichern'}
-        </button>
       </div>
 
       {!geladen && <div style={{ fontSize: 12, color: '#9aa0a6' }}>Lade Feld-Registry…</div>}

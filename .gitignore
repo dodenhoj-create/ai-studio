@@ -41,6 +41,10 @@ target/
 *.tar
 pgdata/
 redisqueue/
+prod/app/data/
+prod/app/tmp_test/
+test/app/data/
+test/app/tmp_test/
 
 # Build artifacts
 test/app/frontend/dist/

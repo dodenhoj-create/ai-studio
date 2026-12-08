@@ -45,6 +45,7 @@ export const MORE_MODULES: Array<{ key: string; icon: string; label: string; has
   { key: 'decisions', icon: '📋', label: 'Architecture Decisions', hash: '#/more/decisions' },
   { key: 'sbom', icon: '📦', label: 'Software Bill of Materials', hash: '#/more/sbom' },
   { key: 'presentations', icon: '📽️', label: 'Presentations', hash: '#/more/presentations' },
+{ key: 'reports', icon: '📈', label: 'Reports', hash: '#/reports' },  { key: 'diagrams', icon: '📉', label: 'Diagrams', hash: '#/diagrams' },
   { key: 'surveys', icon: '📝', label: 'Surveys', hash: '#/more/surveys' },
   { key: 'reference-catalog', icon: '📚', label: 'Reference Catalog', hash: '#/more/reference-catalog' },
   // Phase 3 Feature 5 (Rollen-Delegation, optional — sichtbar ab 2 Member):
@@ -115,7 +116,7 @@ export default function TopNav({ aktiv, onNavigate, workspaceId, onOeffnenNode, 
   // v008 §2.2: 5 primäre Hauptbereiche — Chat an #1, Dashboards entfernt
   // (hidden: View bleibt, ist aber nicht mehr in der Leiste).
   // Phase 1 'Secure by Design': 🛡️ Compliance als eigener Hauptbereich.
-  const navItems: TopNavItem[] = ['chat', 'ai-studio', 'inventory', 'ipd-projekte', 'reports', 'diagrams', 'compliance']
+  const navItems: TopNavItem[] = ['chat', 'ai-studio', 'inventory', 'ipd-projekte', 'processes', 'landscape', 'compliance']
 
   const handleMoreNavigate = (hash: string) => {
     setMoreOffen(false)

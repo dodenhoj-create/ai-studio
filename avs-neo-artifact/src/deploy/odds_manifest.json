@@ -1,0 +1,96 @@
+{
+  "artifact_ref": "urn:julyve:eam:artifact:avs_neo_service_identity_request_realisation_jml:v1.0.0",
+  "deployment_instance": {
+    "artifact_ref": "urn:julyve:eam:artifact:avs_neo_service_identity_request_realisation_jml:v1.0.0",
+    "edges": [],
+    "node": {
+      "description": "ODDS DeploymentInstance for urn:julyve:eam:artifact:avs_neo_service_identity_request_realisation_jml:v1.0.0 (spec b769c577a2a9)",
+      "hierarchy_path": null,
+      "layer": "LAYER_0_INFRA",
+      "name": "avs_neo_service_identity_request_realisation_jml (DEV)",
+      "node_type": "DeploymentInstance",
+      "properties": {
+        "drift_status": "IN_SYNC",
+        "environment_stage": "DEV",
+        "image_digest": null,
+        "is_implicit": false,
+        "odds_artifact_ref": "urn:julyve:eam:artifact:avs_neo_service_identity_request_realisation_jml:v1.0.0",
+        "odds_spec_hash": "b769c577a2a95a6309d4690abb8f584c0502c96eaa45eae3cbe41182bfa217d5",
+        "operational_status": "STARTING",
+        "sbom_uri": null,
+        "version_tag": "v1.0.0"
+      },
+      "status": "ACTIVE",
+      "workspace_id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    },
+    "spec_hash": "b769c577a2a95a6309d4690abb8f584c0502c96eaa45eae3cbe41182bfa217d5"
+  },
+  "deployment_instance_created": true,
+  "generated_by": "julyve-code-generator-pipeline",
+  "hand_off": "Ebene 2 -> Ebene 0 (RunEnvironment adapter compiler)",
+  "hash": "b769c577a2a95a6309d4690abb8f584c0502c96eaa45eae3cbe41182bfa217d5",
+  "kanban": "t_8a1a86a1",
+  "konzept": "v009 13_agent_native_software.md s12.6 (Integration 3-Ebenen-Modell)",
+  "odds_schema_version": "julyve.odds/v1",
+  "spec": {
+    "artifact_ref": "urn:julyve:eam:artifact:avs_neo_service_identity_request_realisation_jml:v1.0.0",
+    "compliance_assertions": {
+      "encryption_at_rest_kms_required": true,
+      "iso27001_network_zone": "CONFIDENTIAL_TIER_1",
+      "required_jurisdiction": [
+        "EU-CENTRAL-1",
+        "DE-FRA"
+      ],
+      "soc2_logging_level": "FULL_AUDIT"
+    },
+    "compute": {
+      "execution_model": "stateless_service",
+      "instances": {
+        "max": 2,
+        "min": 1,
+        "scaling_metric": "cpu_utilization_75_pct"
+      },
+      "resources_per_instance": {
+        "cpu_cores": 1.0,
+        "ephemeral_storage_mb": 512,
+        "memory_mb": 2048
+      }
+    },
+    "lifecycle_gates": {
+      "approver_pillar_role": "TECHNICAL_OWNER",
+      "human_approval_required": true,
+      "post_deploy_health_gate": {
+        "endpoint": "GET /_agent/state",
+        "expected_status": "HEALTHY",
+        "on_failure": "IMMEDIATE_AUTO_ROLLBACK",
+        "timeout_seconds": 30,
+        "verify_compliance_flags": true
+      }
+    },
+    "networking": {
+      "default_egress_policy": "DENY_ALL",
+      "egress_allowlist": [
+        {
+          "port": 443,
+          "protocol": "HTTPS",
+          "target": "urn:julyve:eam:resource:central-audit-sink"
+        },
+        {
+          "port": 5432,
+          "protocol": "TCP_TLS",
+          "target": "urn:julyve:eam:resource:postgres-avs_neo_service_identity_request_realisation_jml"
+        }
+      ],
+      "ingress": {
+        "agent_api_path_prefix": "/_agent",
+        "expose_internal": true,
+        "expose_public": false,
+        "port": 8443,
+        "protocol": "HTTPS_TLS13_STRICT"
+      }
+    },
+    "schema_version": "julyve.odds/v1"
+  },
+  "validated": true,
+  "violations": []
+}

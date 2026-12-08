@@ -24,7 +24,7 @@ interface Props {
   onObjektWaehlen?: (id: string) => void
   /** Optional: Toast-Meldung anzeigen (lebt in App, überlebt View-Wechsel). */
   onToast?: (text: string, art?: 'ok' | 'info' | 'fehler') => void
-  /** EAM Bridge Mode: auf EAM-Objekten erscheint "🚀 In KI-Entwicklung öffnen" (§3.6.C). */
+  /** EAM Bridge Mode: auf EAM-Objekten erscheint "🚀 In Julyve AI Studio öffnen" (§3.6.C). */
   onBridgeOeffnen?: (eamOid: string) => void
   /** Mobile: Panel füllt die Breite (statt fix 430px) und hat keinen Links-Rahmen. */
   mobile?: boolean
@@ -85,7 +85,7 @@ export default function DetailPanel({ objekt, aktualisiert, onAddChild, onTempla
   const [chat, setChat] = useState<ChatNachricht[]>([])
   const [eingabe, setEingabe] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
-  const [tab, setTab] = useState<'inhalt' | 'chat' | 'daten' | 'links'>('inhalt')
+  const [tab, setTab] = useState<'inhalt' | 'chat' | 'daten' | 'links' | 'rendering'>('inhalt')
   const [linkZiel, setLinkZiel] = useState('')
   const [linkBusy, setLinkBusy] = useState(false)
   const [linkTyp, setLinkTyp] = useState<LinkTyp>('verweis')
@@ -101,6 +101,10 @@ export default function DetailPanel({ objekt, aktualisiert, onAddChild, onTempla
   const [ersetztAusgehend, setErsetztAusgehend] = useState<Link[]>([])
   const [ersetztEingehend, setErsetztEingehend] = useState<Link[]>([])
   const chatEnde = useRef<HTMLDivElement>(null)
+  // Voller Konzept-Kreislauf: renderung.md des Objekts (Rendering-Tab) und
+  // Quelldatei-Buttons (data.source_files). renderungText null → Tab aus.
+  const [renderungText, setRenderungText] = useState<string | null>(null)
+  const [quelldateiBusy, setQuelldateiBusy] = useState<string | null>(null)
 
   // Baum-Objekte als Fallback (falls GET /api/objekte noch nicht geladen ist)
   const ausBaum = useMemo(() => flachMachen(alleObjekte), [alleObjekte])
@@ -163,6 +167,50 @@ export default function DetailPanel({ objekt, aktualisiert, onAddChild, onTempla
     })()
     return () => { abbruch = true }
   }, [objekt?.id, objekt?.links, objekt])
+
+  // renderung.md laden (voller Konzept-Kreislauf): GET /api/objekte/{id}/
+  // renderung — 404 oder leer → null → der Rendering-Tab wird ausgeblendet.
+  // Refetch bei Objekt-Wechsel und nach Objekt-Updates (PATCH regeneriert
+  // renderung.md serverseitig).
+  useEffect(() => {
+    if (!objekt) { setRenderungText(null); return }
+    let abbruch = false
+    const id = objekt.id
+    void api.renderung(id)
+      .then(t => { if (!abbruch) setRenderungText(t) })
+      .catch(() => { if (!abbruch) setRenderungText(null) })
+    return () => { abbruch = true }
+  }, [objekt?.id, objekt])
+
+  // Quelldatei-Liste (voller Konzept-Kreislauf): data.source_files →
+  // relative Pfade ins Konzept-Verzeichnis (/app/konzept, Bind-Mount).
+  const quelleListe = useMemo(() => {
+    const sf: unknown = objekt?.data?.source_files
+    return Array.isArray(sf)
+      ? sf.filter((p): p is string => typeof p === 'string' && p.length > 0)
+      : []
+  }, [objekt])
+
+  // Quelldatei via API-Proxy laden und als Blob in neuem Browser-Tab zeigen
+  // (ein Direkt-Link geht nicht: der Endpoint braucht den Bearer-Header).
+  const oeffneQuelldatei = async (pfad: string) => {
+    try {
+      setQuelldateiBusy(pfad)
+      const text = await api.konzeptDatei(pfad)
+      if (text === null) {
+        onToast?.(`Quelldatei nicht gefunden: ${pfad}`, 'fehler')
+        return
+      }
+      const blob = new Blob([text], { type: 'text/plain;charset=utf-8' })
+      const url = URL.createObjectURL(blob)
+      window.open(url, '_blank', 'noopener')
+      setTimeout(() => URL.revokeObjectURL(url), 60_000)
+    } catch (e) {
+      onToast?.(`Quelldatei-Fehler: ${e instanceof Error ? e.message : String(e)}`, 'fehler')
+    } finally {
+      setQuelldateiBusy(null)
+    }
+  }
 
   // Mobile: Panel füllt die Breite; Desktop: fixe 430px wie bisher.
   const breiteStil: React.CSSProperties = mobile
@@ -847,7 +895,7 @@ export default function DetailPanel({ objekt, aktualisiert, onAddChild, onTempla
             >📦 deployed{dPort ? ` :${dPort}` : ''} {dHealth === 'healthy' ? '✓' : '⚠'}</span>
           )}
           {/* EAM Bridge Mode (konzept_julyve_005 §3.6.C): auf Application/ITArchitecture
-              Fact Sheets erscheint der Top-Down-Button "🚀 In KI-Entwicklung öffnen".
+              Fact Sheets erscheint der Top-Down-Button "🚀 In Julyve AI Studio öffnen".
               Wechselt in die Split-Screen Bridge View (links EAM, rechts TOGAF-Baum). */}
           {istEamTyp(objekt.type) && onBridgeOeffnen && (
             <button
@@ -861,7 +909,7 @@ export default function DetailPanel({ objekt, aktualisiert, onAddChild, onTempla
                 cursor: 'pointer', fontFamily: 'system-ui, sans-serif',
                 display: 'inline-flex', alignItems: 'center', gap: 4,
               }}
-            >🚀 In KI-Entwicklung öffnen</button>
+            >🚀 In Julyve AI Studio öffnen</button>
           )}
         </div>
         {/* §18.13: Hand-out-Hinweis am Prozess-Ebenen-Limit */}
@@ -1110,9 +1158,11 @@ export default function DetailPanel({ objekt, aktualisiert, onAddChild, onTempla
             : null} KI arbeitet… ({busy})</div>}
       </div>
 
-      {/* Tabs: Inhalt / AI-Chat / Daten / Links */}
+      {/* Tabs: Inhalt / AI-Chat / Daten / Links (+ Rendering, nur wenn
+          renderung.md Inhalt liefert — voller Konzept-Kreislauf) */}
       <div className="detail-tabs" style={{ display: 'flex', borderBottom: '1px solid #2a2e35', flexShrink: 0 }}>
-        {(['inhalt', 'chat', 'daten', 'links'] as const).map(t => (
+        {([...(['inhalt', 'chat', 'daten', 'links'] as const),
+           ...(renderungText ? ['rendering' as const] : [])]).map(t => (
           <div key={t} onClick={() => setTab(t)} data-testid={`tab-${t}`}
             style={{
               padding: '8px 14px', fontSize: 13, cursor: 'pointer', whiteSpace: 'nowrap',
@@ -1122,6 +1172,7 @@ export default function DetailPanel({ objekt, aktualisiert, onAddChild, onTempla
             {t === 'inhalt' ? 'Beschreibung'
               : t === 'chat' ? `💬 Chat${chat.length ? ` (${chat.length})` : ''}`
               : t === 'daten' ? 'Daten (JSON)'
+              : t === 'rendering' ? '📄 Rendering'
               : `🔗 Links${links.length ? ` (${links.length})` : ''}`}
           </div>
         ))}
@@ -1130,6 +1181,7 @@ export default function DetailPanel({ objekt, aktualisiert, onAddChild, onTempla
       <div style={{ flex: 1, overflow: 'auto', padding: 12 }}>
         {tab === 'inhalt' && (
           <>
+
             {hatEmpfehlung && (
               <div style={{
                 background: recommended ? 'rgba(251,191,36,.08)' : '#1e2128',
@@ -1283,6 +1335,18 @@ export default function DetailPanel({ objekt, aktualisiert, onAddChild, onTempla
               </div>
             )}
           </>
+        )}
+        {/* Rendering-Tab (voller Konzept-Kreislauf): renderung.md als Text.
+            Der Tab existiert nur, wenn der Endpoint Inhalt liefert — bei 404
+            oder leerem Text fehlt er komplett. */}
+        {tab === 'rendering' && renderungText && (
+          <div data-testid="rendering-inhalt">
+            <pre style={{
+              color: '#c7d0dd', fontSize: 12.5, lineHeight: 1.55, margin: 0,
+              whiteSpace: 'pre-wrap', wordBreak: 'break-word',
+              fontFamily: "'JetBrains Mono', 'Cascadia Code', Consolas, monospace",
+            }}>{renderungText}</pre>
+          </div>
         )}
         {tab === 'chat' && (
           <>
@@ -1509,6 +1573,38 @@ export default function DetailPanel({ objekt, aktualisiert, onAddChild, onTempla
               {bekannt.length} Objekte im Projekt · Querverweise werden als
               gestrichelte graue Kanten im Canvas gezeichnet.
             </div>
+            {/* Quelldateien (voller Konzept-Kreislauf, unten optisch ab-
+                getrennt von den Objekt-Verweisen): data.source_files verweist
+                auf Markdown-Dateien im Konzept-Verzeichnis (Bind-Mount
+                /app/konzept). Klick → via API-Proxy laden und als Blob in
+                neuem Browser-Tab anzeigen. */}
+            {quelleListe.length > 0 && (
+              <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid #2a2e35' }}>
+                <div data-testid="quelldateien-box" style={{
+                  background: 'rgba(52,211,153,.06)',
+                  border: '1px solid rgba(52,211,153,.3)',
+                  borderRadius: 6, padding: '8px 10px',
+                }}>
+                  <div style={{
+                    fontSize: 11, color: '#34d399', fontWeight: 600,
+                    marginBottom: 6, textTransform: 'uppercase', letterSpacing: 0.5,
+                  }}>📄 Quelldateien</div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                    {quelleListe.map((p, i) => (
+                      <button key={p + i} data-testid={`quelldatei-${i}`} disabled={quelldateiBusy !== null}
+                        onClick={() => void oeffneQuelldatei(p)}
+                        style={{
+                          ...btnStyle,
+                          border: '1px solid #34d399', color: '#34d399', fontSize: 12,
+                          opacity: quelldateiBusy === p ? 0.6 : 1,
+                        }}>
+                        {quelldateiBusy === p ? '⏳ Lade…' : '📄 Quelldatei öffnen'} · {p}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>

@@ -20,12 +20,8 @@ interface Props {
 
 // Aufklappbarer Hierarchie-Baum (Konzept §12.1/12.2 — analog Datei-Explorer)
 export default function BaumBaum({ wurzeln, aufgeklappt, toggle, auswahl, waehlen, mutiert, onKind, mobile = false }: Props) {
-  const loeschen = async (e: React.MouseEvent, id: string) => {
-    e.stopPropagation()
-    if (!confirm('Objekt inkl. aller Kind-Objekte löschen?')) return
-    await api.loeschen(id)
-    mutiert()
-  }
+  // Dogfood F6: KEIN Objekt-Löschen im Baum mehr — Löschen nur in der
+  // Detail-/FullView mit Bestätigungsdialog (Prinzip 1/5).
 
   const kindHinzufuegen = async (e: React.MouseEvent, parent: BaumNode) => {
     e.stopPropagation()
@@ -137,15 +133,7 @@ export default function BaumBaum({ wurzeln, aufgeklappt, toggle, auswahl, waehle
             onMouseEnter={e => { e.currentTarget.style.background = '#2a3b52' }}
             onMouseLeave={e => { e.currentTarget.style.background = 'transparent' }}
           >＋</span>
-          <span
-            title="Objekt löschen (inkl. Kinder)"
-            onClick={e => void loeschen(e, n.id)}
-            style={{
-              opacity: mobile ? 0.75 : 0.45, fontSize: mobile ? 15 : 12, padding: '0 2px',
-              display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-              width: knopfGroesse, height: knopfGroesse, borderRadius: 4, cursor: 'pointer',
-            }}
-          >🗑</span>
+          {/* Dogfood F6: 🗑-Löschen entfernt — Löschen gehört in die Detail-/FullView. */}
         </div>
         {offen && hatKinder && kinder.map(k => zeile(k, tiefe + 1))}
       </div>

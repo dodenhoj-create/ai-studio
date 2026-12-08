@@ -16,13 +16,14 @@ import re
 import uuid
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 # `a2a_client` nur für den Status-Endpunkt (Diagnose des Sidecar-Routings).
 from . import (a2a_client, auth, auth_middleware, branching, chat, config,
+               idm_sso,
                et_validierung, forum, generator, import_handler, llm, storage,
                stripe_webhook, snapshots, templates, token_tracker,
                versionierung)
@@ -50,8 +51,13 @@ from . import compliance_config
 # Phase 3.1: Redis/arq Queue (Konzept §19.9) — siehe backend/queue.py.
 from . import queue
 
+# Konzept v009 Kapitel 16 (zentraler SSO-Session-Broker): OIDC Authorization-
+# Code-Flow mit BFF-Session statt lokale HS256-Login-Maske (Abschnitt 16.5.1).
+from . import auth_oidc
+
 # EAM Sprint 1.4: REST-API für julyve_enterprise (Inventory, Ownership, Quality Seal)
 from .routers import eam
+from .routers import eam_health
 
 # EAM Sprint 4.1 (v005-rev2 §9.4): Split-Screen Bridge EAM ↔ KI-Studio
 from .routers import eam_bridge
@@ -128,6 +134,8 @@ app.include_router(import_router.router)
 app.include_router(chat_v008.router)
 # Landscape Explorer: EAM + KI-Entwicklungsideen in EINEM Baum (GET /api/landscape)
 app.include_router(eam.landscape_router)
+# EAM Health-Status: GET /api/eam/health — Erreichbarkeit aller Applications
+app.include_router(eam_health.router)
 app.include_router(eam_bridge.router)
 app.include_router(eam_reports.router)
 app.include_router(eam_kanban.router)
@@ -143,11 +151,19 @@ app.include_router(mcp_server.router)
 app.include_router(mcp_streamable.router)
 # v008 Workspace-Management: POST/GET/DELETE /api/workspaces[/{id}/members|invite]
 app.include_router(workspace_mgmt.router)
+# Konzept v009 Kapitel 15: Public Accept/Verify-Proxies fuer IDM-Invites.
+from .routers import idm_invite as _idm_invite  # noqa: E402
+app.include_router(_idm_invite.router)
 # Phase 1 'Secure by Design': /api/compliance/pre-check|scan|audit-log
 app.include_router(compliance.router)
 # Phase 2B 'Secure by Design' (Saeule 4): GET /_agent/self (mTLS + 403 ohne
 # Client-Zertifikat) + In-Process-Terminator-Start bei vorhandenen Zertifikaten.
 app.include_router(agent_self.router)
+
+# Konzept v009 Kapitel 16: OIDC-Routen (login/callback/me/logout/backchannel).
+# GET /api/auth/login fuehrt in den IDM-Flow; der Legacy-POST /api/auth/login
+# (HS256-Dual-Stack, Konzept 16.7.3 Schritt 2) bleibt unabhaengig bestehen.
+app.include_router(auth_oidc.router)
 
 app.add_middleware(
     CORSMiddleware,
@@ -202,6 +218,24 @@ async def _internal_ca_startup() -> None:
             internal_ca_mod.ROTIERT_PERIODE)
     except Exception as e:  # noqa: BLE001 — App startet auch ohne CA
         log.error("Internal-CA-Startup fehlgeschlagen: %s", e)
+
+
+# Konzept v009 Kapitel 16 (OIDC-BFF): globaler httpx.AsyncClient + redis.
+@app.on_event("startup")
+async def _oidc_startup() -> None:
+    """OIDC-Ressourcen bereitstellen (Fix 4: Clients nur beim App-Start)."""
+    try:
+        await auth_oidc.init_oidc_resources()
+    except Exception as e:  # noqa: BLE001 — App startet auch ohne OIDC-Store
+        logging.getLogger(__name__).error("OIDC-Startup fehlgeschlagen: %s", e)
+
+
+@app.on_event("shutdown")
+async def _oidc_shutdown() -> None:
+    try:
+        await auth_oidc.close_oidc_resources()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 @app.on_event("startup")
@@ -438,6 +472,33 @@ def health():
             "modelle": modell_routing()}
 
 
+@app.get("/api/pqc/status")
+def pqc_status():
+    """PQC-Status (konzept/v009/15): hybride JWT + KMS Key-Exchange.
+
+    PoC-Status-Endpoint ohne Key-Material; darf niemals 500 werfen.
+    """
+    ergebnis: dict = {"phase": "Phase 1: Hybrid (klassisch + PQC parallel)",
+                      "standards": {"FIPS 203": "ML-KEM-768",
+                                    "FIPS 204": "ML-DSA-65"}}
+    try:
+        from . import pqc as _pqc
+        try:
+            ergebnis["jwt"] = _pqc.jwt_status()
+        except Exception as fehler:  # noqa: BLE001
+            ergebnis["jwt"] = {"available": False,
+                               "error": f"{type(fehler).__name__}: {fehler}"}
+        try:
+            from . import kms as _kms
+            ergebnis["kms"] = _kms.pqc_kms_status()
+        except Exception as fehler:  # noqa: BLE001
+            ergebnis["kms"] = {"available": False,
+                               "error": f"{type(fehler).__name__}: {fehler}"}
+    except Exception as fehler:  # noqa: BLE001 - Status darf nie 500 werfen
+        ergebnis["error"] = f"{type(fehler).__name__}: {fehler}"
+    return ergebnis
+
+
 @app.get("/api/typen")
 def typen():
     from dataclasses import asdict
@@ -586,6 +647,39 @@ async def get_auth_sso(request: Request):
         raise HTTPException(500, "SSO: User konnte nicht aktiviert werden")
     except auth.AuthFehler as e:
         raise HTTPException(422, str(e))
+
+
+class IdmLoginAnfrage(BaseModel):
+    idm_token: str = ""
+
+
+@app.post("/api/auth/idm-login")
+async def post_auth_idm_login(anfrage: IdmLoginAnfrage | None = None,
+                              credentials: auth_middleware.HTTPAuthorizationCredentials | None = Depends(auth_middleware.security),
+                              ) -> dict:
+    """IDM-SSO-Login (echtes SSO, Julyve-IDM als Identity Provider).
+
+    Nimmt einen RS256-IDM-Access-Token (JSON-Body {idm_token} oder als
+    Authorization-Bearer), validiert ihn gegen das IDM-JWKS
+    (backend/idm_sso.validate_idm_token) und ordnet den Studio-User via
+    Email-Blind-Index (email_bidx = gleiche Email = gleicher User) zu -
+    mit best-effort Auto-Provisioning. Rueckgabe wie /api/auth/login:
+    {token, user} studio-eigenes HS256-Session-JWT.
+    Fallback-Regel: IDM nicht erreichbar -> 401 (kein Betriebsbruch).
+    """
+    token = (credentials.credentials if credentials else "") or \
+        ((anfrage.idm_token if anfrage else "") or "")
+    if not token.strip():
+        raise HTTPException(401, "kein IDM-Token uebergeben "
+                                 "(JSON {idm_token} oder Authorization-Bearer)")
+    try:
+        claims = await idm_sso.validate_idm_token(token.strip())
+        ergebnis = await idm_sso.login_via_idm(claims)
+    except idm_sso.IdmFehler as fehler:
+        raise HTTPException(401, f"IDM-SSO fehlgeschlagen: {fehler}")
+    except auth.AuthFehler as fehler:
+        raise HTTPException(401, f"IDM-SSO fehlgeschlagen: {fehler}")
+    return ergebnis
 
 
 @app.get("/api/auth/me")
@@ -1665,6 +1759,50 @@ def get_objekt(oid: str,
         return storage.lade_objekt(oid)
     except storage.ObjektNichtGefunden:
         raise HTTPException(404, f"Objekt nicht gefunden: {oid}")
+
+
+@app.get("/api/objekte/{oid}/renderung")
+def get_objekt_renderung(oid: str,
+               current_user: dict = Depends(auth_middleware.get_current_user)):
+    """renderung.md des Objekts als text/plain (voller Konzept-Kreislauf).
+
+    Liefert die menschenlesbare Markdown-Darstellung aus
+    /app/data/objekte/<oid>/renderung.md. 404 bei unbekanntem Objekt ODER
+    fehlender Datei — das Frontend blendet den Rendering-Tab dann aus.
+    """
+    try:
+        _pruefe_zugriff(oid, current_user["id"], "viewer")
+        storage.lade_objekt(oid)  # Existenzprüfung: Objekt-404 hat Vorrang
+    except storage.ObjektNichtGefunden:
+        raise HTTPException(404, f"Objekt nicht gefunden: {oid}")
+    p = storage.OBJEKTE_DIR / oid / "renderung.md"
+    if not p.is_file():
+        raise HTTPException(404, f"Keine renderung.md für Objekt: {oid}")
+    text = p.read_text(encoding="utf-8", errors="replace")
+    return Response(content=text, media_type="text/plain; charset=utf-8")
+
+
+@app.get("/api/konzept-datei")
+def get_konzept_datei(pfad: str,
+               current_user: dict = Depends(auth_middleware.get_current_user)):
+    """Quelldatei aus dem Konzept-Verzeichnis (/app/konzept, Bind-Mount).
+
+    API-Proxy für die 'Quelldatei öffnen'-Buttons im DetailPanel: das Frontend
+    kann gemountete Host-Pfade nicht direkt lesen (Auth via Bearer-Header,
+    kein Dateisystemzugriff), daher liest dieser Endpoint die Markdown-Datei
+    und liefert sie als text/plain. Pfad-Traversal wird ausgeschlossen.
+    """
+    basis = Path(config.KI_KONZEPT_DIR).resolve()
+    ziel = (basis / pfad).resolve()
+    if not str(ziel).startswith(str(basis) + os.sep) or ziel == basis:
+        raise HTTPException(404, "Quelldatei nicht gefunden (Pfad abgelehnt)")
+    if not ziel.is_file() or ziel.suffix.lower() != ".md":
+        raise HTTPException(404, f"Quelldatei nicht gefunden: {pfad}")
+    try:
+        text = ziel.read_text(encoding="utf-8", errors="replace")
+    except OSError as e:
+        raise HTTPException(404, f"Quelldatei nicht lesbar: {pfad} ({e})")
+    return Response(content=text, media_type="text/plain; charset=utf-8")
 
 
 @app.post("/api/objekte", status_code=201)

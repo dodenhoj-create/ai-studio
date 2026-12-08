@@ -23,6 +23,21 @@ class MailFehler(Exception):
     pass
 
 
+def _encode_header_value(value: str) -> str:
+    """RFC 2047 encoded-word fuer non-ASCII Header-Werte (Subject, From, To).
+
+    Umlaute und andere Non-ASCII-Zeichen in E-Mail-Headern muessen als
+    encoded-word kodiert sein: =?utf-8?B?...?= (Base64).
+    Reine ASCII-Werte werden unveraendert zurueckgegeben.
+    """
+    try:
+        value.encode("ascii")
+        return value
+    except UnicodeEncodeError:
+        encoded = base64.b64encode(value.encode("utf-8")).decode("ascii")
+        return f"=?utf-8?B?{encoded}?="
+
+
 def _refresh_token() -> str:
     """Access Token aus Refresh Token holen."""
     cid = os.environ.get("GMAIL_CLIENT_ID", "")
@@ -52,7 +67,7 @@ def sende_mail(to: str, subject: str, body: str,
     """Email via Gmail API verschicken. Gibt Message-ID zurück."""
     token = _refresh_token()
 
-    raw = f"From: {sender}\nTo: {to}\nSubject: {subject}\nContent-Type: text/plain; charset=utf-8\n\n{body}"
+    raw = f"From: {_encode_header_value(sender)}\nTo: {_encode_header_value(to)}\nSubject: {_encode_header_value(subject)}\nContent-Type: text/plain; charset=utf-8\n\n{body}"
     encoded = base64.urlsafe_b64encode(raw.encode("utf-8")).decode("utf-8")
 
     payload = json.dumps({"raw": encoded}).encode("utf-8")
@@ -74,16 +89,16 @@ def sende_verifizierungs_mail(to: str, name: str, verify_token: str,
                               base_url: str = "https://ki-entwicklung.julyve.de") -> str:
     """Verifizierungs-Email mit Link verschicken."""
     link = f"{base_url}/verify?token={verify_token}"
-    subject = "KI-Entwicklung: Bitte bestätige deine Email-Adresse"
+    subject = "Julyve AI Studio: Bitte best\u00e4tige deine E-Mail-Adresse"
     body = f"""Hallo {name},
 
-du hast dich bei KI-Entwicklung registriert. Bitte bestätige deine
-Email-Adresse, indem du den folgenden Link anklickst:
+du hast dich bei Julyve AI Studio registriert. Bitte best\u00e4tige deine
+E-Mail-Adresse, indem du den folgenden Link anklickst:
 
 {link}
 
-Wenn du dich nicht registriert hast, kannst du diese Email ignorieren.
+Wenn du dich nicht registriert hast, kannst du diese E-Mail ignorieren.
 
-— KI-Entwicklung (ki-entwicklung.julyve.de)
+\u2014 Julyve AI Studio (aistudio.julyve.de)
 """
     return sende_mail(to, subject, body)

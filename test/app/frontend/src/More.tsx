@@ -740,7 +740,7 @@ function TodosSeite() {
       </div>
       <p style={{ fontSize: 12, color: '#9aa0a6', marginBottom: 16 }}>
         Automatisch generiert aus gebrochenen Quality Seals, Board-Auflagen,
-        fehlenden Ownern und Drift-Alerts. Quelle: Mock-Daten (TODO: EAM-Schema t_c19967a5).
+        fehlenden Ownern und Drift-Alerts.
       </p>
       {fehler && (
         <div style={{ ...CARD, background: '#5f1d1d', borderColor: '#a33', color: '#fff' }}>
@@ -838,7 +838,6 @@ function DecisionsSeite() {
       </div>
       <p style={{ fontSize: 12, color: '#9aa0a6', marginBottom: 16 }}>
         Alle Architektur-Board-Entscheidungen mit Kontext, Entscheidung und Folgen.
-        Quelle: Mock-Daten (TODO: EAM-Schema t_c19967a5).
       </p>
       {fehler && (
         <div style={{ ...CARD, background: '#5f1d1d', borderColor: '#a33', color: '#fff' }}>

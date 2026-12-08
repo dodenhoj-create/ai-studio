@@ -11,7 +11,6 @@ interface Props {
   oeffnen: (id: string) => void
   /** Nach dem Anlegen eines neuen Projekts (App lädt den Baum neu und öffnet es). */
   erstellt: (objekt: Objekt) => void
-  aktualisiert: () => void
   /** Eingeloggter User (§19.3: Mitglieder-Button nur für owner/admin). */
   user: AuthUser | null
 }
@@ -302,11 +301,11 @@ function MitgliederDialog({ projektId, user, schliessen }: {
 
 /**
  * Projekt-Dashboard (Start-View): alle Wurzel-Objekte als Karten,
- * Neues Projekt anlegen, Projekt öffnen, Projekt löschen.
+ * Neues Projekt anlegen, Projekt öffnen. Dogfood F6: LÖSCHEN bewusst NICHT
+ * in der Projektliste — Löschen nur mit Bestätigungsdialog in der FullView.
  */
-export default function ProjectDashboard({ projekte, oeffnen, erstellt, aktualisiert, user }: Props) {
+export default function ProjectDashboard({ projekte, oeffnen, erstellt, user }: Props) {
   const [dialog, setDialog] = useState(false)
-  const [loescht, setLoescht] = useState<string | null>(null)
   const [mitgliederOffen, setMitgliederOffen] = useState<string | null>(null)
 
   // Nur Wurzel-Objekte sind Projekte. 'konzept' (und andere Nicht-Idee-Typen)
@@ -317,23 +316,6 @@ export default function ProjectDashboard({ projekte, oeffnen, erstellt, aktualis
     () => projekte.filter(p => p.type === 'idee'),
     [projekte],
   )
-
-  const loeschen = async (p: BaumNode) => {
-    const kinder = zaehleKinder(p)
-    const frage = kinder > 0
-      ? `Projekt "${p.title}" mit ${kinder} Kind-Objekt(en) unwiderruflich löschen?`
-      : `Projekt "${p.title}" löschen?`
-    if (!confirm(frage)) return
-    setLoescht(p.id)
-    try {
-      await api.loeschen(p.id)
-      aktualisiert()
-    } catch (e) {
-      alert(`Fehler beim Löschen: ${e instanceof Error ? e.message : e}`)
-    } finally {
-      setLoescht(null)
-    }
-  }
 
   const sortiert = [...projekteSichtbar].sort((a, b) => ((b?.modified) ?? '').localeCompare((a?.modified) ?? ''))
 
@@ -436,15 +418,8 @@ export default function ProjectDashboard({ projekte, oeffnen, erstellt, aktualis
                     title="Mitglieder dieses Projekts verwalten"
                     style={BTN}
                   >👥</button>
-                  <button
-                    onClick={e => { e.stopPropagation(); void loeschen(p) }}
-                    disabled={loescht === p.id}
-                    title="Projekt inkl. aller Kind-Objekte löschen"
-                    style={{
-                      ...BTN, marginLeft: 'auto', borderColor: '#5f1d1d',
-                      color: '#f0a0a0', background: '#2a1a1a',
-                    }}
-                  >{loescht === p.id ? '…' : '🗑 Löschen'}</button>
+                  {/* Dogfood F6: KEIN 🗑-Löschen in der Projektliste — Löschen
+                      nur in der FullView mit Bestätigungsdialog (Prinzip 1/5). */}
                 </div>
               </div>
             )

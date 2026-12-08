@@ -515,7 +515,7 @@ function ChatView({ aktiv }: { aktiv: boolean }) {
             data-testid="chat-suche"
             value={suche}
             onChange={e => setSuche(e.target.value)}
-            placeholder="🔍 Chats durchsuchen..."
+            placeholder="🔍 Chats filtern (lokal — nur diese Liste)"
             style={{
               width: '100%', boxSizing: 'border-box', padding: '6px 10px',
               borderRadius: 6, border: '1px solid #2a2e35', background: '#0d0f13',
@@ -569,7 +569,12 @@ function ChatView({ aktiv }: { aktiv: boolean }) {
                     onClick={e => { e.stopPropagation(); setUmbenenneId(s.id); setUmbenenneText(s.title) }}
                     style={miniBtn}>✏️</button>
                   <button type="button" title="Löschen" data-testid="chat-loeschen-btn"
-                    onClick={e => { e.stopPropagation(); void loesche(s.id) }}
+                    onClick={e => {
+                      e.stopPropagation()
+                      // Dogfood F2: Bestätigungsdialog — erst nach 'OK' löschen.
+                      if (!window.confirm('Chat wirklich löschen?')) return
+                      void loesche(s.id)
+                    }}
                     style={miniBtn}>🗑️</button>
                 </div>
               )}

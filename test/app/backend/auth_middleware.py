@@ -22,6 +22,8 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from . import auth
+from . import auth_oidc
+from . import idm_sso
 
 security = HTTPBearer(auto_error=False)
 
@@ -71,9 +73,15 @@ class AuthEnforcementMiddleware(BaseHTTPMiddleware):
         # (PG-Spur: lade_users() → lade_users_cache(); JSON-Spur: Live-Leser)
         if not auth.lade_users():
             return await call_next(request)
+        # Konzept v009 Kapitel 16 (BFF-Session): Ohne Bearer-Credential
+        # fuehrt der aistudio_session-Cookie in die OIDC-BFF-Session — der
+        # Callback haette nach dem IDM-Login sonst 401 an ALLEN API-Calls
+        # (das Frontend speichert ja kein Rohtoken mehr).
         authz = request.headers.get("authorization") or ""
         schema, _, token = authz.partition(" ")
         if schema.lower() != "bearer" or not token:
+            if await auth_oidc.session_user(request) is not None:
+                return await call_next(request)
             return JSONResponse(
                 {"detail": "Authorization: Bearer *** erforderlich"},
                 status_code=401)
@@ -89,7 +97,15 @@ class AuthEnforcementMiddleware(BaseHTTPMiddleware):
                         status_code=403)
                 await auth.verify_api_key(token)
             else:
-                auth.verify_token(token)
+                try:
+                    auth.verify_token(token)
+                except auth.AuthFehler as hs_fehler:
+                    # IDM-SSO (echtes SSO): RS256-JWT vom Julyve-IDM via JWKS
+                    # validieren + User via email_bidx zuordnen. Kein
+                    # IDM-Token bzw. IDM-Spalte abgewiesen ->originaler
+                    # HS256-Fehler (bestehende Logik, Fallback-Regel).
+                    if await idm_sso.resolve_idm_login(token) is None:
+                        raise
         except auth.AuthFehler as e:
             return JSONResponse({"detail": str(e)}, status_code=401)
         return await call_next(request)
@@ -122,12 +138,17 @@ def rolle_aus_membership(membership_role: str | None, fallback: str) -> str:
 
 async def get_current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
+    request: Request = None,
 ) -> dict:
     """Dependency: aktueller User aus JWT ODER API-Key (Phase 2, Task 2.2).
 
-    Wird an Endpoints verwendet, die den User in die Historie schreiben.
-    Im Dev-Modus (keine User registriert) gibt sie einen Fallback-User
-    zurück, damit bestehende Tests ohne Token weiterlaufen.
+    Konzept v009 Kapitel 16 (Task 2.3, Dual-Stack): Wird kein Bearer
+    mitgeschickt, liest die Dependency die OIDC-BFF-Session aus dem
+    aistudio_session-Cookie (auth_oidc.session_user) — der Callback legt
+    sie nach dem IDM-Login an. Reihenfolge: Bearer (HS256/API-Key/IDM-RS256)
+    vor Cookie-Session (Cookie gilt nur, wenn der Bearer fehlt bzw. ungueltig
+    war). Im Dev-Modus (keine User registriert) gibt sie einen Fallback-User
+    zurueck, damit bestehende Tests ohne Token weiterlaufen.
 
     Task 1.7: lädt zusätzlich die aktiven workspace_memberships und legt sie
     unter user["workspaces"] ab (Frontend wählt den Workspace, §6.1). Die
@@ -145,6 +166,11 @@ async def get_current_user(
             # Dev-Modus: anonymer User, kompatibel zu bisherigem "user"-Default
             return {"id": "user", "name": "user", "email": "",
                     "rolle": "admin"}
+        # OIDC-BFF-Session (aistudio_session-Cookie -> Redis studio_sess:*)
+        if request is not None:
+            bff_user = await auth_oidc.session_user(request)
+            if bff_user is not None:
+                return bff_user
         raise HTTPException(401, "Authorization-Header fehlt")
     token = credentials.credentials
     try:
@@ -170,7 +196,15 @@ async def get_current_user(
                 }],
             }
             return user
-        user = await auth.get_user(token)
+        try:
+            user = await auth.get_user(token)
+        except auth.AuthFehler as hs_fehler:
+            # IDM-SSO: RS256-IDM-Access-Token via JWKS + email_bidx-Mapping.
+            # Sonst: bestehende Logik (originaler AuthFehler als 401).
+            idm_user = await idm_sso.resolve_idm_login(token)
+            if idm_user is None:
+                raise HTTPException(401, str(hs_fehler))
+            user = idm_user
     except auth.AuthFehler as e:
         raise HTTPException(401, str(e))
     # Task 1.7: Memberships laden (best-effort — Fehler dürfen Requests

@@ -1422,33 +1422,53 @@ def _generiere_jwt_token() -> str:
 
 def extrahiere_com_objekte(datei_pfad: Path, *,
                            wurzel_id: str | None = None) -> dict | None:
-    """Access COM-Objekte via win32com extrahieren (§18.12, §18.22).
+    """Access-RE-Objekte extrahieren (§18.12, §18.22) — jetdb FIRST.
 
-    Zwei Ausführungspfade (§18.21 Phase 4):
+    Drei Ausführungspfade (§18.21 Phase 4, jetdb ist seit Umschicht der
+    DEFAULT, COM ist der FALLBACK):
 
-    1. **A2A-Pfad (Docker-Container):** Ist `A2A_EXEC_ENABLED` gesetzt UND
-       `wurzel_id` bekannt, wird HermesLokal (A2A Port 9900) beauftragt,
-       die Datei per COM zu öffnen und das JSON zurückzusenden. Dies ist
-       der einzige Pfad, der aus dem Docker-Container heraus funktioniert.
-    2. **Lokaler Subprocess-Pfad (Windows-Host):** Direkter Aufruf von
+    0. **jetdb-Pfad (Primär, im Container):** Das Rust-CLI
+       `/app/data/tools/jetdb/jetdb` parsed .accdb/.mdb nativ — kein Access,
+       kein Windows nötig, läuft direkt im Linux-Container
+       (`extrahiere_access_jetdb.extrahiere_alles`). Fallback-Trigger:
+       ImportError (Binary fehlt) und RuntimeError/Verbindungs-ähnliche
+       Fehler (jetdb exit != 0, Timeout).
+    1. **A2A-Pfad (Docker-Container, COM):** Ist `A2A_EXEC_ENABLED` gesetzt
+       UND `wurzel_id` bekannt, wird HermesLokal (A2A Port 9900) beauftragt,
+       die Datei per COM zu öffnen und das JSON zurückzusenden.
+    2. **Lokaler Subprocess-Pfad (Windows-Host, COM):** Direkter Aufruf von
        `extrahiere_access_com.py` via pywin32. Läuft NUR auf Windows mit
        installiertem MS Access. Im Docker-Container (Linux) wird graceful
        degradation praktiziert: None zurück, kein Fehler.
 
     Returns: {"forms": [...], "reports": [...], "macros": [...],
-               "module": [...], "relations": [...], "vba_code": {...}}
-    oder None, wenn win32com/Access nicht verfügbar oder Datei keine Access-DB.
+              "module": [...], "relations": [...], "vba_code": {...}}
+    plus jetdb-Extras (tables, tables_schema, queries) oder None, wenn
+    weder jetdb noch COM verfügbar oder Datei keine Access-DB.
     """
     if datei_pfad.suffix.lower() not in (".accdb", ".mdb"):
         return None
 
-    # --- Pfad 1: A2A-Delegation an HermesLokal (§18.22) ---
+    # --- Pfad 0: jetdb im Container (DEFAULT) ---
+    try:
+        from .extrahiere_access_jetdb import extrahiere_alles
+        ergebnis = extrahiere_alles(str(datei_pfad))
+        log.info("[import] RE via jetdb: %d tabellen, %d forms, %d module "
+                 "(%s)", len(ergebnis.get("tables", [])),
+                 len(ergebnis.get("forms", [])),
+                 len(ergebnis.get("module", [])), datei_pfad.name)
+        return ergebnis
+    except (ImportError, FileNotFoundError, Exception) as e:  # noqa: BLE001 - Fallback-Trigger
+        log.warning("[import] jetdb-Extraktion fehlgeschlagen, Fallback COM: "
+                    "%s: %s", type(e).__name__, e)
+
+    # --- Pfad 1: A2A-Delegation an HermesLokal (§18.22, COM-Fallback) ---
     if wurzel_id:
         com_daten = _extrahiere_com_objekte_via_a2a(datei_pfad, wurzel_id)
         if com_daten is not None:
             return com_daten
 
-    # --- Pfad 2: lokaler Subprocess (§18.12, Windows-Host) ---
+    # --- Pfad 2: lokaler COM-Subprocess (§18.12, Windows-Host) ---
     return _extrahiere_com_objekte_lokal(datei_pfad)
 
 
