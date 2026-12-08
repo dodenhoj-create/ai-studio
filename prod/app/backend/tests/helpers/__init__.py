@@ -1,0 +1,1 @@
+# tests/helpers — gemeinsame Test-Helfer (Phase 7: IDOR)

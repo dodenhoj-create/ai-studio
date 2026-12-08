@@ -16,9 +16,13 @@ WORKDIR /app
 # System-Dependencies
 # mdbtools: §18.10 Schema-Extraktion aus .accdb/.mdb lokal im Container
 # (mdb-tables/mdb-schema/mdb-export) — ohne LLM-Call.
+# gcc + libc6-dev: pqc-py (Rust/maturin, konzept/v009/15 PQC) baut beim
+# pip-Install ein Cdylib — ohne cc-Linker bricht der Requirements-Schritt.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
-    mdbtools && \
+    mdbtools \
+    gcc \
+    libc6-dev && \
     rm -rf /var/lib/apt/lists/*
 
 # Dependencies — Sprint 3: gunicorn ergänzt (Process-Manager, §4.2.2).

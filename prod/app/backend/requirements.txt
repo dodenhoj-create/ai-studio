@@ -1,0 +1,59 @@
+# PyYAML: explizit (nicht nur transitiv über uvicorn/uvicorn[standard]) — der
+# lokale Compose-Check (`_lokale_compose_pruefung`, §18.14.1) braucht es.
+PyYAML>=6.0
+
+fastapi>=0.115
+uvicorn[standard]>=0.30
+httpx>=0.27
+python-multipart>=0.0.9
+pytest>=8.0
+
+# §19.1: JWT + Passwort-Hashing
+# bcrypt 5.x bricht passlib 1.7.x (__about__ fehlt), deshalb <5 pinnen
+bcrypt>=4.0,<5
+python-jose[cryptography]>=3.3
+passlib[bcrypt]>=1.7
+
+# §19.8: Stripe-Webhook
+stripe>=8.0
+
+# Phase 2: PostgreSQL (async — asyncpg Pool in backend/database.py)
+asyncpg>=0.29.0
+
+# Phase 3.1: Redis Queue (arq) + direkter redis-Client (Queue-Status)
+arq>=0.26.0
+redis>=5.0
+
+# EAM API: schnelle JSON-Serialisierung (FastAPI nutzt es automatisch)
+orjson>=3.10
+
+# MT Phase 4 (t_e65fd7d6): Envelope-Verschlüsselung für Tenant-Daten
+# (Crypto-Shredding, konzept_v006/06_technologie_stack.md §4). AES-256-GCM.
+cryptography>=42.0
+
+# Sprint 3 (v005 §4.2.2): Gunicorn als Process-Manager mit UvicornWorker
+# (uvloop + httptools via uvicorn[standard] bereits in requirements).
+gunicorn>=23.0
+
+# t_bdce335f: Jinja2-Rendering des tpl-interface Scaffolding
+# (generators/interface_generator.py, konzept v009 12.3.1 #7).
+jinja2>=3.1
+
+# Phase 3 Feature 7 (Compliance-Report-Export, manuell): PDF-Rendering
+# fuer GET /api/compliance/report?format=pdf. fpdf2 ist pure-Python und
+# ohne native Deps; faellt das Modul weg, liefert der Endpoint JSON-Fallback.
+fpdf2>=2.7
+
+# Phase 1 'Secure by Design' (konzept/v009/secure_by_design_konzept.md,
+# Saeule 5 Code-Inspektion): Semgrep (eigene Offline-Rules, siehe
+# backend/rules/semgrep_phase1.yaml) + Bandit (Python-Plugins). Im
+# aistudio-test-Image via pip install bereits installiert; die Versionen hier
+# halten den Rebuild reproduzierbar.
+bandit>=1.7
+semgrep>=1.80
+
+# PQC (konzept/v009/15_quantensichere_verschluesselung.md): ML-KEM-768
+# (FIPS 203) + ML-DSA-65 (FIPS 204) via pqc-py (Rust/maturin — benoetigt
+# gcc im Image, siehe Dockerfile apt-Zeile). Fallback im Code: pyca/
+# cryptography mldsa65/mlkem768, damit App-Start nie am Paket haengt.
+pqc-py>=0.1
