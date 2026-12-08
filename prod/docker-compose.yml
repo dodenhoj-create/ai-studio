@@ -1,0 +1,112 @@
+# KI-Entwicklung — Production Compose
+# Port 8080 intern, Cloudflare Tunnel routet aistudio.julyve.de
+
+name: aistudio-prod
+
+services:
+  aistudio-prod:
+    build:
+      context: ./app
+      dockerfile: Dockerfile
+    image: juliandodenhoff/aistudio-prod:latest
+    container_name: aistudio-prod
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:80"
+    volumes:
+      - aistudio-prod-data:/app/data
+      # Zentrale LLM-Konfiguration (t_7665ef20, Hermes-Vorbild): Provider,
+      # Modelle und Limits ohne Rebuild austauschbar — File-Edit + Restart.
+      # Priorität: ENV KI_LLM_* > llm_config.yaml > backend/config.py Defaults.
+      - ./llm_config.yaml:/app/llm_config.yaml:ro
+      # Konzept-Verzeichnis (voller Konzept-Kreislauf): die Verfeinerungs-Pipeline
+      # schreibt erzeugte Konzepte als Markdown-Dateien nach /app/konzept/v00X/SLUG.md
+      # und /api/konzept-datei liest Quelldateien zum Anzeigen (Quelldatei-Links im
+      # DetailPanel). Read-Write, damit der Backend-Hook die Dateien anlegen kann.
+      - C:/Data/privat/AI/projekte/AI-Studio/konzept:/app/konzept
+      # Der tote Konzept-Mount (v003, /konzept.md) ist entfernt: kein Code-Pfad
+      # liest /konzept.md, das v005/v006 Backend holt alle Informationen aus
+      # DB und Node-Objekten.
+    env_file:
+      - .env
+    environment:
+      - TZ=Europe/Berlin
+      - KI_MAIL_ENABLED=true
+      - KI_FIRST_USER_ADMIN=true
+      # Julyve-IDM SSO (echtes SSO): Prod-IDM öffentlich via
+      # Cloudflare Tunnel als idm.julyve.de. issuer-Claim
+      # https://idm.julyve.de, validiert via JWKS.
+      - KI_IDM_JWKS_URL=http://host.docker.internal:8091/api/auth/jwks
+      - KI_IDM_ISSUERS=https://idm.julyve.de
+      - KI_IDM_AUTO_PROVISION=true
+      # Revocation-Konsistenz (idm.revoked): IDM /api/auth/verify nachfragen.
+      - KI_IDM_VERIFY_URL=http://host.docker.internal:8091/api/auth/verify
+      - KI_IDM_CHECK_VERIFY=true
+      # Shared Machine-Key mit dem IDM-Stack + Website.
+      # Prod-Key aus .env (IDM_SERVICE_KEY_PROD).
+      - IDM_SERVICE_KEY=${IDM_SERVICE_KEY_PROD:-e904bbc05cd69e3682d7c2832c7af633dd54f42eea21d708}
+      # IDM-Prod-Basis-URL (informational; Backend spricht JWKS/VERIFY_URL).
+      - KI_IDM_URL=https://idm.julyve.de
+      # OIDC Client Secret (shared mit IDM clients.json, aistudio client):
+      - OIDC_CLIENT_SECRET=${OIDC_CLIENT_SECRET:-fb7b5ef354ad6ff0b52ed655a6f5dbb8485415aed98041b6334075b7f224cf7c}
+      # OIDC Browser-URLs (Prod-IDM via Cloudflare Tunnel):
+      - OIDC_IDM_PUBLIC_URL=https://idm.julyve.de
+      - OIDC_ISSUER=https://idm.julyve.de
+      - OIDC_IDM_INTERNAL_URL=http://host.docker.internal:8091
+      # OIDC Callback (Prod-AI-Studio):
+      - OIDC_REDIRECT_URI=https://aistudio.julyve.de/api/auth/callback
+      - OIDC_POST_LOGOUT_REDIRECT_URI=https://julyve.de/
+      # S0b: DSGVO-konformes LLM-Backend (Prod: Mistral EU). Provider/Modelle/
+      # Limits kommen aus llm_config.yaml (gemountet). ENV-Overrides (KI_LLM_*)
+      # bleiben möglich und schlagen die yaml.
+      - MISTRAL_API_KEY=${MISTRAL_API_KEY}
+      # Phase 2: PostgreSQL (shared postgres_db Container)
+      - DATABASE_URL=postgresql://postgres:${POSTGRES_PASSWORD}@postgres_db:5432/postgresdb_prod
+      - PG_SCHEMA=aistudio_prod
+      # Phase 3: Queue (Redis + arq)
+      - REDIS_URL=redis://redis-prod:6379
+      - STRIPE_SECRET_KEY
+      - STRIPE_WEBHOOK_SECRET
+      - OPENROUTER_API_KEY
+      - A2A_SIDECAR_ENABLED=true
+      - A2A_SIDECAR_URL=http://sidecar-prod:9903
+      - A2A_SIDECAR_TOKEN=ki-dev-a2a-token-2026
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2G
+        reservations:
+          cpus: "0.5"
+          memory: 512M
+    depends_on:
+      - redis
+    networks:
+      - shared-ai-net
+      - aistudio-net
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  redis:
+    image: redis:7-alpine
+    container_name: redis-prod
+    restart: unless-stopped
+    command: redis-server --maxmemory 256mb --maxmemory-policy allkeys-lru
+    volumes:
+      - redis-data-prod:/data
+    networks:
+      - shared-ai-net
+
+networks:
+  shared-ai-net:
+    external: true
+  aistudio-net:
+    external: true
+
+volumes:
+  aistudio-prod-data:
+    external: true
+    name: aistudio_aistudio-data
+  redis-data-prod:
+    external: true
+    name: aistudio_redis-data-prod
