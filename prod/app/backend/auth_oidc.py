@@ -45,19 +45,17 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/auth", tags=["auth-oidc"])
 
 # --------------------------------------------------------------- Settings
-IDM_PUBLIC_URL = os.environ.get("OIDC_IDM_PUBLIC_URL", "https://idm-test.julyve.de")
-# S2S-Ziele laufen ueber das interne Netz (Fallback auf die bestehende KI_IDM
-# -Url des IDM-SSO-Moduls).
+IDM_PUBLIC_URL = os.environ["OIDC_IDM_PUBLIC_URL"]  # Fail-fast: KeyError wenn fehlt
+# S2S-Ziele laufen ueber das interne Netz.
 IDM_INTERNAL_URL = (os.environ.get("OIDC_IDM_INTERNAL_URL", "")
-                    or os.environ.get("KI_IDM_INTERNAL_URL", "")
-                    or "http://host.docker.internal:8090")
-IDM_ISSUER = os.environ.get("OIDC_ISSUER", "https://idm-test.julyve.de")
+                    or os.environ.get("KI_IDM_INTERNAL_URL", ""))
+if not IDM_INTERNAL_URL:
+    raise RuntimeError("OIDC_IDM_INTERNAL_URL or KI_IDM_INTERNAL_URL is missing!")
+IDM_ISSUER = os.environ["OIDC_ISSUER"]  # Fail-fast
 CLIENT_ID = os.environ.get("OIDC_CLIENT_ID", "aistudio")
-CLIENT_SECRET = os.environ.get("OIDC_CLIENT_SECRET", "")
-REDIRECT_URI = os.environ.get("OIDC_REDIRECT_URI",
-                              "https://aistudio-test.julyve.de/api/auth/callback")
-POST_LOGOUT_REDIRECT_URI = os.environ.get("OIDC_POST_LOGOUT_REDIRECT_URI",
-                                          "https://test.julyve.de/")
+CLIENT_SECRET = os.environ["OIDC_CLIENT_SECRET"]  # Fail-fast
+REDIRECT_URI = os.environ["OIDC_REDIRECT_URI"]  # Fail-fast
+POST_LOGOUT_REDIRECT_URI = os.environ["OIDC_POST_LOGOUT_REDIRECT_URI"]  # Fail-fast
 SCOPE = os.environ.get("OIDC_SCOPE", "openid profile email roles workspaces")
 SESSION_COOKIE = os.environ.get("OIDC_SESSION_COOKIE", "aistudio_session")
 STATE_COOKIE = os.environ.get("OIDC_STATE_COOKIE", "aistudio_oidc_state")
