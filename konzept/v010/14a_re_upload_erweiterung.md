@@ -215,7 +215,16 @@ POST   /api/files/cancel-batch
 | `.nsd` | natural_ddm | Data Definition Module (ADABAS-View) | Sidecar |
 | `.nsl` | natural_data_area | Data Area (GDA/LDA/PDA) | Sidecar |
 | `.nsh` | natural_helproutine | Helproutine | Sidecar |
+| `.nsn` | natural_subprogram | Natural-Subprogram (external subprogram, RE-relevant: wiederverwendete Standard-Module) | Sidecar |
+| `.nsc` | natural_copycode | Natural Copycode (INCLUDE-Bausteine, RE-relevant) | Sidecar |
+| `.nss` | natural_subprogram_7 | Natural-Subprogram (System-/String-Variante) | Sidecar |
+| `.ns7` | natural_7 | Natural-Subprogram (NS7-Variante) | Sidecar |
+| `.nsg` | natural_global | Global Data Area (GDA) | Sidecar |
+| `.nst` | natural_text | Natural Text | Sidecar |
+| `.sag` | natural_filedir | FILEDIR-Steuerfile (binär, `application/octet-stream`; kein Text-Parsing) | Sidecar |
 | `.json` | signavio_bpmn | **JSON-Sniffing**: Content-Inspection auf Signavio-Keys (`resourceId`, `stencilset`) vor Klassifizierung | Sidecar |
+
+**MIME-Behandlung (t_74dea73c):** Natural-Sourcen (`.nsn/.nsc/.nss/.ns7/.nsg/.nst` sowie `.nsp/.nsm/.nsa/.nsd/.nsl/.nsh`) werden als `text/plain` gespeichert (mimetypes.guess_type kennt die Endungen nicht); `.sag` als `application/octet-stream`.
 
 **Encoding-Detection:** Alle Natural-Source-Dateien werden mit `chardet` auf Encoding geprüft (ISO-8859-1, Windows-1252, EBCDIC, UTF-8). Umlaute in Variablennamen (`WAEHRUNG`, `STUECK`) werden korrekt erkannt.
 

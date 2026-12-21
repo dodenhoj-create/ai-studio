@@ -53,6 +53,19 @@ ERLAUBTE_ENDUNGEN = {
     ".pdf", ".docx", ".doc",  # Spec
     ".sql",  # SQL
     ".png", ".jpg", ".jpeg", ".webp",  # Bilder
+    # Natural-Erweiterungen (t_74dea73c, Konzept v010 14a): NSN (Subprogramme),
+    # NSC (Copycode), NSS, NS7, NSG (Global Data Areas), NST, SAG (FILEDIR).
+    ".nsn", ".nsc", ".nss", ".ns7", ".nsg", ".nst", ".sag",
+}
+
+# MIME-Overrides für Endungen, die mimetypes.guess_type nicht kennt.
+# Natural-Sourcen sind Text; SAG-FILEDIRs sind binäre Steuerfiles.
+MIME_OVERRIDES = {
+    ".nsn": "text/plain", ".nsc": "text/plain", ".nss": "text/plain",
+    ".ns7": "text/plain", ".nsg": "text/plain", ".nst": "text/plain",
+    ".nsp": "text/plain", ".nsm": "text/plain", ".nsa": "text/plain",
+    ".nsd": "text/plain", ".nsl": "text/plain", ".nsh": "text/plain",
+    ".sag": "application/octet-stream",
 }
 
 
@@ -97,6 +110,11 @@ def _detect_type(filename: str) -> str:
         ".svg": "diagramm", ".html": "dokument",  # t_7b194f1e (Signavio-Baum)
         ".pdf": "specification", ".docx": "specification",
         ".sql": "sql", ".md": "specification", ".txt": "specification",
+        # Natural-Erweiterungen (t_74dea73c, Konzept v010 14a)
+        ".nsn": "natural_subprogram", ".nsc": "natural_copycode",
+        ".nss": "natural_subprogram_7", ".ns7": "natural_7",
+        ".nsg": "natural_global", ".nst": "natural_text",
+        ".sag": "natural_filedir",
     }
     return type_map.get(ext, "unknown")
 
@@ -158,7 +176,8 @@ async def upload_file(
 
     # MIME-Type
     import mimetypes
-    mime_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    mime_type = MIME_OVERRIDES.get(ext) or \
+        mimetypes.guess_type(filename)[0] or "application/octet-stream"
 
     # Metadaten in PG
     pool = await database.get_pool()
