@@ -2182,7 +2182,9 @@ export const api = {
   /** GET /api/auth/bff — OIDC-BFF-Session-Status (aistudio_session-Cookie,
    *  Konzept v009 Kapitel 16): {user} oder 401. Das Frontend speichert kein
    *  Rohtoken mehr — die Session lebt serverseitig im Redis. */
-  authBffMe: () => req<{ user: AuthUser; token?: string }>('/api/auth/bff', { cache: 'no-store' }),
+  // Konzept v010 16.6.2a (Token-Regel OIDC-Modus): keine token-Rueckgabe mehr —
+  // die OIDC-Session lebt ausschliesslich im httpOnly aistudio_session-Cookie.
+  authBffMe: () => req<{ user: AuthUser; authentication?: string }>('/api/auth/bff', { cache: 'no-store' }),
   /** GET /api/auth/me — aktuellen User zum Token laden (401 wenn ungültig). */
   authMe: () => req<{ user: AuthUser }>('/api/auth/me', { cache: 'no-store' }),
 

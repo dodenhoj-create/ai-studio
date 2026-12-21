@@ -1110,29 +1110,32 @@ export default function App() {
   useEffect(() => {
     let aktiv = true
     void (async () => {
-      if (authToken()) {
-        // Token vorhanden → prüfen (HS256-Dual-Stack, Konzept 16.7.3 Schritt 2)
+      // Konzept v010 16.6.2a (Token-Regel OIDC-Modus): ZUERST die OIDC-BFF-
+      // Session pruefen (aistudio_session-Cookie, httpOnly) — im OIDC-Modus
+      // gibt es KEIN Bearer-Token mehr an das Frontend, die Session lebt
+      // serverseitig und stirbt mit dem IDM-Back-Channel-Logout (lokale
+      // Session <= IDM-Session).
+      let eingeloggt = false
+      try {
+        const bff = await api.authBffMe()
+        if (bff.user) {
+          if (aktiv) setUser(bff.user)
+          eingeloggt = true
+        }
+      } catch { /* keine BFF-Session → Dual-Stack / Silent Auth */ }
+      if (!eingeloggt && authToken()) {
+        // Legacy-Dual-Stack (Konzept 16.7.3 Schritt 2): Bearer aus localStorage
+        // (Direktlogins via /api/auth/login, idm_token-Uebergabe). Ungueltig ->
+        // aufraeumen, dann weiter zu Silent Auth.
         try {
           const me = await api.authMe()
           if (aktiv) setUser(me.user)
+          eingeloggt = true
         } catch {
-          if (aktiv) setUser(null)
-        } finally {
-          if (aktiv) setAuthChecking(false)
+          if (aktiv) clearAuthToken()
         }
-      } else {
-        // Kein Token: ZUERST die OIDC-BFF-Session probieren (aistudio_session-
-        // Cookie nach dem IDM-Login, Konzept v009 Kapitel 16) — das Frontend
-        // speichert kein Rohtoken mehr, die Session lebt serverseitig.
-        try {
-          const bff = await api.authBffMe()
-          if (aktiv && bff.user) {
-            setUser(bff.user)
-            if (bff.token) setAuthToken(bff.token)
-            setAuthChecking(false)
-            return
-          }
-        } catch { /* keine BFF-Session → Silent Auth / Legacy-Fallback */ }
+      }
+      if (!eingeloggt) {
         // Kein BFF-Cookie → OIDC Silent Authentication (Konzept v010 16.6.2a):
         // einmaliger Top-Level-Redirect mit prompt=none. Hat der Browser eine
         // IDM-Master-Session (idm_sso), kommt er mit aistudio_session auf den
@@ -1149,10 +1152,9 @@ export default function App() {
         } catch {
           // SSO fehlgeschlagen → LoginDialog wird angezeigt
           if (aktiv) setUser(null)
-        } finally {
-          if (aktiv) setAuthChecking(false)
         }
       }
+      if (aktiv) setAuthChecking(false)
     })()
     return () => { aktiv = false }
   }, [])

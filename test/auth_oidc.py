@@ -289,7 +289,6 @@ async def session_user(request: Request) -> dict | None:
         "rolle": sess.get("rolle", "viewer"),
         "auth_source": "oidc_bff",
         "idm_sid": sess.get("idm_sid", ""),
-        "token": sess.get("studio_token", ""),
     }
 
 
@@ -577,7 +576,9 @@ async def oidc_bff_me(request: Request):
             user["workspaces"] = await _db.workspace_memberships_eines_users(user["id"])
     except Exception:  # noqa: BLE001 — best-effort
         user["workspaces"] = []
-    return {"user": user, "authentication": "oidc_bff", "token": user.pop("token", "")}
+    # Konzept v010 16.6.2a (Token-Regel OIDC-Modus): KEIN stateless Token
+    # an das Frontend — die Session lebt ausschliesslich im httpOnly-Cookie.
+    return {"user": user, "authentication": "oidc_bff"}
 
 
 @router.api_route("/logout", methods=["GET", "POST"])

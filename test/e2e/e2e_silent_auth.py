@@ -193,16 +193,16 @@ def test_h(browser):
     st = studio_state(sp)
     # Serverseite: BFF-Session durch Back-Channel-Logout beendet (401) und
     # KEIN Silent-Auth-Auto-Login (keine Master-Session mehr, kein IDM-Hop).
-    # BEKANNTE LUECKE (Follow-up): das Studio-BFF mint bei OIDC-Login ein
-    # HS256-Fallback-Token in den localStorage (App.tsx setAuthToken(bff.token))
-    # — dieser Legacy-Bearer ueberlebt den SSO-Logout und haelt das User-Menue
-    # (und authMe 200) bis zum eigenen exp am Leben. Die Session-Semantik
-    # (BFF weg, Master weg, kein Auto-Login) pruefen wir; das sichtbare
-    # Login-Formular erscheint erst nach Ablauf des Legacy-Tokens.
+    # STRICT (seit Fix t_87200bd7, Konzept v010 16.6.2a Token-Regel): Das BFF
+    # mint KEIN HS256-Fallback-Token mehr -> kein Bearer im localStorage,
+    # das sichtbare Login-Formular erscheint, das User-Menue ist weg.
     ok = st["bff"] == 401 and IDM_HOST not in st["url"]
     no_master = not any(c["name"] == "idm_sso" for c in ctx.cookies())
     check("H: Abmelden auf Website -> AI Studio-Session ausgeloggt (kein Auto-Login)",
           ok and no_master, json.dumps(st))
+    check("H strict: Login-Formular sichtbar, kein User-Menue, kein Token im localStorage",
+          st["pw"] >= 1 and not st["userMenu"] and not st["tokenInLS"],
+          json.dumps({k: st[k] for k in ("pw", "userMenu", "tokenInLS")}))
     audit_cookies(ctx, "H")
     ctx.close()
 
