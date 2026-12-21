@@ -1063,12 +1063,46 @@ function MobileTabs({ aktiv, setzen }: {
   )
 }
 
+// ------------------------------------------------ Silent Auth (v010 16.6.2a)
+const SILENT_AUTH_TS_KEY = 'aistudio_silent_auth_ts'
+const SILENT_AUTH_COOLDOWN_MS = 30_000
+
+/** Startet einmalig die OIDC Silent Authentication (prompt=none) per
+ *  Top-Level-Redirect. Liefert true, wenn der Redirect ausgeloest wurde.
+ *  Loop-Schutz: (a) Marker `sso=none` im Query (Rueckkehr vom IDM ohne
+ *  Session) -> Marker entfernen, KEIN weiterer Redirect; (b) Zeitstempel in
+ *  sessionStorage -> innerhalb 30 s kein zweiter Versuch (z. B. wenn Cookies
+ *  geblockt sind und der Callback sonst endlos zurueckspringt). */
+function silentAuthStarten(): boolean {
+  try {
+    const url = new URL(window.location.href)
+    const pfad = url.pathname
+    if (pfad.startsWith('/verify') || pfad.startsWith('/auth/invite')) return false
+    if (url.searchParams.get('sso') === 'none') {
+      url.searchParams.delete('sso')
+      window.history.replaceState({}, '', url.pathname + url.search + url.hash)
+      return false
+    }
+    const letzter = Number(window.sessionStorage.getItem(SILENT_AUTH_TS_KEY) || '0')
+    if (letzter && Date.now() - letzter < SILENT_AUTH_COOLDOWN_MS) return false
+    window.sessionStorage.setItem(SILENT_AUTH_TS_KEY, String(Date.now()))
+    const returnTo = url.pathname + url.search + url.hash
+    window.location.replace(
+      '/api/auth/login?prompt=none&return_to=' + encodeURIComponent(returnTo))
+    return true
+  } catch {
+    return false // z. B. sessionStorage gesperrt → Formular statt Redirect
+  }
+}
+
 export default function App() {
   // ---------------------------------------------------------- Auth (§19.2)
   // user === null → nicht eingeloggt → LoginDialog statt Canvas/Dashboard.
   // authChecking === true → initiales /api/auth/me läuft noch (Token vorhanden).
   const [user, setUser] = useState<AuthUser | null>(null)
-  const [authChecking, setAuthChecking] = useState<boolean>(() => authToken() !== null)
+  // Immer true starten: Boot-Check (BFF → Silent Auth) laeuft vor dem ersten
+  // Render des Formulars (kein Login-Flackern, kein Formular vor dem Redirect).
+  const [authChecking, setAuthChecking] = useState<boolean>(true)
 
   // Beim Start: gespeichertes Token prüfen (GET /api/auth/me). Gültig → user
   // setzen, ungültig/fehlend → SSO via julyve_user Cookie versuchen.
@@ -1097,8 +1131,14 @@ export default function App() {
             setAuthChecking(false)
             return
           }
-        } catch { /* keine BFF-Session → unten SSO-Alt-Pfad */ }
-        // Kein BFF-Cookie → SSO via julyve_user Cookie versuchen (Legacy)
+        } catch { /* keine BFF-Session → Silent Auth / Legacy-Fallback */ }
+        // Kein BFF-Cookie → OIDC Silent Authentication (Konzept v010 16.6.2a):
+        // einmaliger Top-Level-Redirect mit prompt=none. Hat der Browser eine
+        // IDM-Master-Session (idm_sso), kommt er mit aistudio_session auf den
+        // aktuellen Pfad zurueck; sonst mit ?sso=none (-> lokales Formular).
+        if (aktiv && silentAuthStarten()) return // Seite wird verlassen
+        // Silent Auth nicht (mehr) moeglich → SSO via julyve_user Cookie
+        // versuchen (Legacy-Fallback)
         try {
           const sso = await api.authSso()
           if (aktiv && sso.token) {

@@ -20,7 +20,9 @@ import { setzeCollabUserName } from './collab'
 type Tab = 'login' | 'register'
 
 export default function LoginDialog({ onLogin }: { onLogin: () => void }) {
-  const [tab, setTab] = useState<Tab>('login')
+  // /register[?plan=free] (CTA der Website) oeffnet direkt den Registrieren-Tab.
+  const [tab, setTab] = useState<Tab>(
+    () => (window.location.pathname.startsWith('/register') ? 'register' : 'login'))
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')

@@ -330,7 +330,8 @@ async def _refresh_session(session_id: str, sess: dict) -> bool:
 
 # --------------------------------------------------------------- Endpoints
 @router.get("/login")
-async def login_redirect(request: Request, return_to: str | None = None):
+async def login_redirect(request: Request, return_to: str | None = None,
+                         prompt: str | None = None):
     """Schritt 1: state/nonce/PKCE erzeugen, Temp-Handshake in Redis + state
     als HttpOnly-Cookie an den Browser binden, 302 zum IDM authorize."""
     if not CLIENT_SECRET:
@@ -365,6 +366,11 @@ async def login_redirect(request: Request, return_to: str | None = None):
         "code_challenge": code_challenge,
         "code_challenge_method": "S256",
     }
+    # Silent Authentication (Konzept v010 16.6.2a): prompt=none wird an den IDM
+    # weitergereicht -> keine Master-Session => error=login_required statt
+    # Login-Formular. Andere prompt-Werte werden NICHT durchgereicht.
+    if prompt == "none":
+        params["prompt"] = "none"
     response = RedirectResponse(  # Browser-Zug IMMER ueber den public URL
         f"{IDM_PUBLIC_URL}/api/auth/authorize?{urlencode(params)}",
         status_code=302)
@@ -373,14 +379,63 @@ async def login_redirect(request: Request, return_to: str | None = None):
     return response
 
 
+SILENT_AUTH_ERRORS = ("login_required", "interaction_required",
+                      "consent_required")
+SILENT_AUTH_MARKER = "sso=none"
+
+
+def _mit_silent_marker(return_to: str) -> str:
+    """return_to (relativer Pfad inkl. Query/Fragment) + Marker sso=none.
+    Query-Parameter (z. B. plan=free) und Fragment bleiben erhalten."""
+    from urllib.parse import parse_qsl, urlsplit
+    safe = return_to if (return_to and return_to.startswith("/")
+                         and not return_to.startswith("//")) else "/"
+    parts = urlsplit(safe)
+    query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True)
+             if k != "sso"]
+    query.append(("sso", "none"))
+    target = parts.path or "/"
+    target += "?" + urlencode(query)
+    if parts.fragment:
+        target += "#" + parts.fragment
+    return target
+
+
+async def _silent_auth_fehlgeschlagen(request: Request,
+                                      state: str | None) -> RedirectResponse:
+    """Callback bei prompt=none ohne IDM-Master-Session (error=login_required):
+    State-Cookie/Handshake aufraeumen, KEINE Session setzen, 302 zurueck auf
+    return_to + Marker sso=none (Frontend zeigt das lokale Formular und
+    startet keine weitere Silent Auth - Loop-Schutz)."""
+    return_to = ""
+    cookie_state = request.cookies.get(STATE_COOKIE)
+    if (state and cookie_state
+            and secrets.compare_digest(cookie_state, state)):
+        redis_client = _redis_or_none()
+        if redis_client is not None:
+            try:
+                handshake = await redis_client.hgetall(f"oidc_state:{state}")
+                return_to = (handshake or {}).get("return_to", "")
+                await redis_client.delete(f"oidc_state:{state}")
+            except Exception as error:  # noqa: BLE001
+                logger.warning("OIDC-State-Cleanup fehlgeschlagen: %s", error)
+    response = RedirectResponse(_mit_silent_marker(return_to), status_code=302)
+    response.delete_cookie(STATE_COOKIE, path="/")
+    return response
+
+
 @router.get("/callback")
-async def oidc_callback(request: Request, code: str, state: str,
-                        error: str | None = None):
+async def oidc_callback(request: Request, code: str | None = None,
+                        state: str | None = None, error: str | None = None):
     """Schritt 2: Code gegen Tokens tauschen (S2S), id_token verifizieren,
     Studio-User mappen (bestehende JML-/Auto-Provisioning-Pfad von idm_sso),
     BFF-Session anlegen, Redirect /w/{workspace}/chat."""
+    if error in SILENT_AUTH_ERRORS:
+        return await _silent_auth_fehlgeschlagen(request, state)
     if error:
         raise HTTPException(400, f"IDM OIDC Fehler: {error}")
+    if not code or not state:
+        raise HTTPException(400, "OIDC Callback ohne code/state")
 
     # Fix 3: Cookie-Abgleich konstantzeit — ohne passenden Cookie-Besuch
     # wird der Callback mit 400 verworfen (Login-CSRF/Session-Fixation).
