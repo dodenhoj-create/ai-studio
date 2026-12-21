@@ -136,9 +136,17 @@ def _sqlite_index_upsert(obj: dict) -> None:
                 workspace_id TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_objekte_parent ON objekte(parent);
-            CREATE INDEX IF NOT EXISTS idx_objekte_workspace
-                ON objekte(workspace_id);
         """)
+        # t_e6bb502e (Schema-Heal, Luecke aus t_262ebf4d): Bestehende
+        # ki_dev.db-Dateien haben die workspace_id-Spalte NICHT — CREATE
+        # TABLE IF NOT EXISTS heilt keine existierende Tabelle. Fehlt die
+        # Spalte, per ALTER TABLE nachziehen (idempotent via PRAGMA-Check).
+        spalten = {r[1] for r in con.execute("PRAGMA table_info(objekte)")}
+        if "workspace_id" not in spalten:
+            con.execute("ALTER TABLE objekte ADD COLUMN workspace_id TEXT")
+        con.execute(
+            "CREATE INDEX IF NOT EXISTS idx_objekte_workspace "
+            "ON objekte(workspace_id)")
         con.execute(
             "INSERT OR REPLACE INTO objekte VALUES (?,?,?,?,?,?,?,?,?)",
             (obj["id"], obj["type"], obj["title"], obj["status"],

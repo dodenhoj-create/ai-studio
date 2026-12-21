@@ -18,6 +18,8 @@ const ERLAUBTE_ENDUNGEN = [
   '.accdb', '.mdb', '.zip', '.tar', '.tar.gz', '.tgz', '.tar.bz2', '.tbz2',
   '.gz', '.py', '.js', '.ts', '.nat', '.bas', '.java', '.cs', '.go', '.rb',
   '.exe', '.dll', '.asar', '.so', '.dylib', '.har',
+  // Natural (v009 Kapitel 14a)
+  '.nsp', '.nsm', '.nsa', '.nsd', '.nsl', '.nsh',
   // Sekundär
   '.sql', '.csv', '.txt', '.json', '.md', '.xml',
   '.xlsm', '.xlsx', '.xls', '.docx', '.doc', '.pdf',
@@ -61,6 +63,10 @@ function erkenneInputTyp(name: string): string {
     '.sql': 'SQL',
     '.png': 'Bild', '.jpg': 'Bild', '.jpeg': 'Bild', '.webp': 'Bild',
     '.har': 'Network-Capture',
+    // Natural (v009 Kapitel 14a)
+    '.nsp': 'Natural Program', '.nsm': 'Natural Map',
+    '.nsa': 'Natural Adapter', '.nsd': 'Natural DDM',
+    '.nsl': 'Natural Data Area', '.nsh': 'Natural Helproutine',
   }
   return map[ext] ?? 'Sonstiges'
 }

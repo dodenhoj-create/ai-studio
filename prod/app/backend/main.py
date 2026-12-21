@@ -743,8 +743,10 @@ async def get_auth_me(credentials: auth_middleware.HTTPAuthorizationCredentials 
 
 
 class ProfileUpdate(BaseModel):
-    """PATCH /api/auth/me — Name ändern (Passwort-Felder folgen separat)."""
+    """PATCH /api/auth/me — Profil aktualisieren (Passwort-Felder folgen separat)."""
     name: str | None = None
+    phone: str | None = None
+    firma: str | None = None
 
 
 @app.get("/api/users/lookup")
@@ -774,7 +776,7 @@ async def patch_auth_me(
     anfrage: ProfileUpdate,
     credentials: auth_middleware.HTTPAuthorizationCredentials | None = Depends(auth_middleware.security),
 ) -> dict:
-    """Aktuellen User aktualisieren (Name). Erfordert gültiges JWT."""
+    """Aktuellen User aktualisieren (Name, Telefon, Firma). Erfordert gültiges JWT."""
     if credentials is None:
         raise HTTPException(401, "Authorization-Header fehlt")
     try:
@@ -785,6 +787,10 @@ async def patch_auth_me(
     felder: dict = {}
     if anfrage.name is not None and anfrage.name.strip():
         felder["name"] = anfrage.name.strip()
+    if anfrage.phone is not None:
+        felder["phone"] = anfrage.phone.strip()
+    if anfrage.firma is not None:
+        felder["firma"] = anfrage.firma.strip()
 
     if not felder:
         return {"user": user}

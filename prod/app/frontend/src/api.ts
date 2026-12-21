@@ -758,6 +758,8 @@ export interface AuthUser {
   rolle: 'admin' | 'editor' | 'viewer'
   verified: boolean
   created_at: string
+  phone?: string
+  firma?: string
 }
 
 /** Antwort von POST /api/auth/login und /register. */
@@ -3112,11 +3114,16 @@ export const api = {
     return r.json() as Promise<ChatAnhang>
   },
 
-  /** v008 §4.2: Public-Vorlagen in meinen Workspace kopieren (Deep-Clone). */
-  publicClone: (targetWorkspaceId: string) =>
+  /** v008 §4.2: Public-Vorlagen in meinen Workspace kopieren (Deep-Clone).
+   * t_e6bb502e: `nodeId` optional — nur der Teilbaum dieses Public-Knotens
+   * wird geklont (Per-Knoten-Button); ohne nodeId alle Vorlagen. */
+  publicClone: (targetWorkspaceId: string, nodeId?: string) =>
     req<PublicCloneAntwort>('/api/eam/public-clone', {
       method: 'POST',
-      body: JSON.stringify({ workspace_id: targetWorkspaceId }),
+      body: JSON.stringify({
+        workspace_id: targetWorkspaceId,
+        ...(nodeId ? { node_id: nodeId } : {}),
+      }),
     }),
 
   // ================================================= Workspace-Management (v008, UserMenu)
@@ -3387,6 +3394,10 @@ export interface PublicCloneAntwort {
   bereits_vorhanden?: number
   source_workspace_id: string
   target_workspace_id: string
+  /** t_e6bb502e: Name der Vorlage (bei Per-Knoten-Clone der Knotenname). */
+  vorlage?: string
+  /** t_e6bb502e: Neue Wurzel-ID der Kopie im Ziel-Workspace (nur bei Per-Knoten-Clone). */
+  ziel_wurzel_id?: string | null
 }
 
 // ========================================= v009 DetailPanel-Datei-Upload (Links-Tab)

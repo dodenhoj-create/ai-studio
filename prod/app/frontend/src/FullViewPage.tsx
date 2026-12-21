@@ -27,6 +27,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { api, type EamNodeDetail, type EamNodeUpdate, type EamRevisionPatchFeld } from './api'
+import { PublicVorlagenKopierenButton, pubVorlagenKontext, wechselZuZielWorkspace, type PubVorlagenKontext } from './PublicVorlagen'
 
 // ------------------------------------------------------------------ Helfer
 
@@ -336,6 +337,15 @@ export default function FullViewPage({ nodeId, workspaceId, herkunft = '' }: {
   herkunft?: FullViewHerkunft
 }) {
   const [detail, setDetail] = useState<EamNodeDetail | null>(null)
+  // t_e6bb502e (v009 §4.2): Public-Vorlagen-Kontext — ist DIESER Knoten Teil
+  // des Tier-'public'-Workspaces, zeigt der Header den Per-Knoten-Clone-
+  // Button (Teilbaum-Deep-Clone + Weiterleitung ins eigene AI Studio).
+  const [pubKontext, setPubKontext] = useState<PubVorlagenKontext | null>(null)
+  useEffect(() => {
+    let aktiv = true
+    void pubVorlagenKontext().then((k) => { if (aktiv) setPubKontext(k) })
+    return () => { aktiv = false }
+  }, [])
   const [loading, setLoading] = useState(false)
   const [fehler, setFehler] = useState('')
   // Quality-Seal-Umschaltung (optimistisch, rev-basiert)
@@ -597,6 +607,21 @@ export default function FullViewPage({ nodeId, workspaceId, herkunft = '' }: {
             {node.hierarchy_path ? ` · Pfad: ${node.hierarchy_path.split('.').slice(-2).join('.')}` : ''}
           </div>
         </div>
+        {/* t_e6bb502e (v009 §4.2): Per-Knoten-Clone-Button — Knoten im
+            Public Workspace: Teilbaum in den eigenen Workspace kopieren. */}
+        {pubKontext?.publicWsId && workspaceId === pubKontext.publicWsId && (
+          <PublicVorlagenKopierenButton
+            nodeId={node.id}
+            zielWsId={pubKontext.zielWsId}
+            onKopiert={(r) => {
+              // Konzept §4.2 Schritt 3: Weiterleitung ins eigene ⚡ AI
+              // Studio mit der frischen Kopie.
+              if (r.ziel_wurzel_id) {
+                wechselZuZielWorkspace(String(pubKontext.zielWsId), r.ziel_wurzel_id)
+              }
+            }}
+          />
+        )}
         {/* Quality-Seal-Button (Seal-Zyklus: DRAFT → APPROVED → BROKEN → DRAFT) */}
         <button
           type="button"

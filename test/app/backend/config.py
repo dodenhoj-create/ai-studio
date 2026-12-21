@@ -160,9 +160,15 @@ def lade_api_key() -> str:
     key = os.environ.get("OLLAMA_API_KEY", "").strip()
     if key:
         return key
+    key = os.environ.get("MISTRAL_API_KEY", "").strip()
+    if key:
+        return key
     for pfad in (APP_DIR / ".env",
                  Path.home() / "AppData/Local/hermes/.env"):
         key = _parse_env_file(pfad).get("OLLAMA_API_KEY", "").strip()
+        if key:
+            return key
+        key = _parse_env_file(pfad).get("MISTRAL_API_KEY", "").strip()
         if key:
             return key
     return ""

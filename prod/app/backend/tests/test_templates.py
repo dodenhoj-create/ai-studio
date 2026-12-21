@@ -311,7 +311,14 @@ def test_ausgelieferte_templates_sind_gueltig(echte_templates, monkeypatch,
     assert voll["typen"]
     assert voll["anzahl_objekte"] >= 3
     # Jedes Template bringt Docker-Artefakte mit (Compose + .env.example).
-    titel = [o["title"] for o in voll["objekte"]]
+    # Titel rekursiv aus dem verschachtelten Baum extrahieren.
+    def _alle_titel(vorlagen):
+        titel = []
+        for v in vorlagen:
+            titel.append(v["title"])
+            titel.extend(_alle_titel(v.get("kinder") or []))
+        return titel
+    titel = _alle_titel(voll["objekte"])
     assert "docker-compose.yml" in titel
     assert ".env.example" in titel
 
@@ -391,4 +398,8 @@ def antwort_erwartet(verzeichnis: Path, template_id: str) -> int:
     def zaehle(vorlagen):
         return sum(1 + zaehle(v.get("kinder") or []) for v in vorlagen)
 
-    return zaehle(daten["objekte"])
+    # Template-Format: "objekte" (Liste) oder "baum" (Dict oder Liste).
+    objekte = daten.get("objekte") or daten.get("baum")
+    if isinstance(objekte, dict):
+        objekte = [objekte]
+    return zaehle(objekte or [])

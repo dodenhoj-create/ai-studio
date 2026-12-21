@@ -15,19 +15,22 @@
 //   #/more/reference-catalog  → Reference Catalog: Technopedia/SAP/AI
 //   #/more/portals            → Portals: Fachbereichs-Self-Service
 //   #/more/extensions         → Extension Hub & MCP Registry (Coming Soon)
+//   #/more/public-vorlagen     → Public Vorlagen-Gallery (v008 §5.1, t_e6bb502e)
 //
 // Datenquelle: Mock-Daten vom Backend (/api/more/*) mit TODO-Markern.
 // Sobald das EAM-Schema (Task t_c19967a5) steht, werden sie durch echte
 // `/api/eam/*`-Endpoints ersetzt — die Komponenten-Struktur bleibt gleich.
 
 import { useCallback, useEffect, useState } from 'react'
-import { authHeader } from './api'
+import { api, authHeader, type EamNode } from './api'
+import { PublicVorlagenKopierenButton, pubVorlagenKontext, wechselZuZielWorkspace, istVorlagenRoot } from './PublicVorlagen'
 
 // ------------------------------------------------------------------ Typen
 
 export type MoreModul =
   | 'todos' | 'surveys' | 'presentations' | 'decisions'
   | 'sbom' | 'reference-catalog' | 'portals' | 'extensions'
+  | 'public-vorlagen'
 
 interface MoreTodo {
   id: string
@@ -164,11 +167,18 @@ export const MORE_META: Record<MoreModul, { label: string; icon: string; hinweis
     hinweis: 'Cloud-Connectoren und MCP-Server-Tools.',
     pfad: '#/more/extensions',
   },
+  'public-vorlagen': {
+    label: 'Public Vorlagen-Gallery',
+    icon: '📦',
+    hinweis: 'Referenz-Architekturen, Stacks und TOGAF-Bäume — 1-Klick-Kopie in den eigenen Workspace.',
+    pfad: '#/more/public-vorlagen',
+  },
 }
 
 const MORE_ORDNUNG: MoreModul[] = [
   'todos', 'surveys', 'presentations', 'decisions',
   'sbom', 'reference-catalog', 'portals', 'extensions',
+  'public-vorlagen',
 ]
 
 // ------------------------------------------------------------------ Styles
@@ -237,6 +247,7 @@ export default function More({ modul }: Props) {
       {modul === 'reference-catalog' && <KatalogSeite />}
       {modul === 'portals' && <PortalsSeite />}
       {modul === 'extensions' && <ExtensionsSeite />}
+      {modul === 'public-vorlagen' && <PublicVorlagenSeite />}
     </div>
   )
 }
@@ -691,6 +702,92 @@ export function MoreNav({ aktiv }: { aktiv: MoreModul }) {
         )
       })}
     </nav>
+  )
+}
+
+// ---------------------------------------------------- Public Vorlagen-Gallery
+// t_e6bb502e (v008 §5.1 Z.290 + §4.2): More-Menü-Gallery der Public-
+// Vorlagen. Listet die Wurzel-Vorlagen aus dem Tier-'public'-Workspace,
+// je Vorlage ein 1-Klick-Deep-Clone in den eigenen Workspace (mit
+// kanban_tasks-Audit-Eintrag) + Weiterleitung ins eigene AI Studio.
+
+function PublicVorlagenSeite() {
+  const [items, setItems] = useState<EamNode[] | null>(null)
+  const [zielWsId, setZielWsId] = useState<string | null>(null)
+  const [publicWsId, setPublicWsId] = useState<string | null>(null)
+  const [fehler, setFehler] = useState('')
+
+  const laden = useCallback(async () => {
+    try {
+      const k = await pubVorlagenKontext()
+      setZielWsId(k.zielWsId)
+      setPublicWsId(k.publicWsId)
+      if (!k.publicWsId) {
+        setItems([])
+        setFehler('')
+        return
+      }
+      const inv = await api.eamInventory(k.publicWsId, { limit: 100 })
+      setItems(inv.items)
+      setFehler('')
+    } catch (e) {
+      setFehler(e instanceof Error ? e.message : String(e))
+      setItems([])
+    }
+  }, [])
+
+  useEffect(() => { void laden() }, [laden])
+
+  return (
+    <div data-testid="more-public-vorlagen">
+      <h1 style={{ fontSize: 22, margin: '0 0 8px' }}>📦 Public Vorlagen-Gallery</h1>
+      <p style={{ fontSize: 12, color: '#9aa0a6', marginBottom: 16 }}>
+        Referenz-Architekturen, Docker-Compose-Stacks, Entscheidungstabellen und
+        TOGAF-Bäume aus dem zentralen „Public Vorlagen“-Workspace —{' '}
+        <b style={{ color: '#cfe0f7' }}>1-Klick-Kopie</b> in den eigenen Workspace
+        (Deep-Clone inkl. Kanten, Sie werden Business-/IT-Owner, Audit-Task wird
+        angelegt; danach öffnet sich Ihr AI Studio mit der Kopie).
+      </p>
+      {fehler && <div style={{ ...CARD, color: '#f87171' }}>Fehler: {fehler}</div>}
+      {items === null && !fehler && (
+        <div style={{ color: '#6b7280', fontSize: 13 }}>Lade Vorlagen…</div>
+      )}
+      {items !== null && publicWsId === null && (
+        <div style={{ ...CARD, color: '#9aa0a6' }}>
+          Kein Public Workspace auf diesem System vorhanden.
+        </div>
+      )}
+      {items !== null && publicWsId !== null && items.filter(istVorlagenRoot).length === 0 && (
+        <div style={{ ...CARD, color: '#9aa0a6' }}>
+          Der Public Workspace enthält noch keine Vorlagen.
+        </div>
+      )}
+      {items !== null && publicWsId !== null && items.filter(istVorlagenRoot).map((v) => (
+        <div
+          key={v.id}
+          data-testid={`public-vorlage-${v.id}`}
+          style={{ ...CARD, marginBottom: 10, display: 'flex', alignItems: 'center', gap: 12 }}
+        >
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ fontSize: 14, fontWeight: 600, color: '#e8eaed' }}>
+              {v.name}
+            </div>
+            <div style={{ fontSize: 11, color: '#6b7280', marginTop: 2 }}>
+              {v.node_type}
+              {v.status ? ` · ${v.status}` : ''}
+            </div>
+          </div>
+          <PublicVorlagenKopierenButton
+            compact
+            nodeId={v.id}
+            zielWsId={zielWsId}
+            onKopiert={(r) => {
+              if (r.ziel_wurzel_id) wechselZuZielWorkspace(String(zielWsId), r.ziel_wurzel_id)
+            }}
+          />
+        </div>
+      ))}
+    </div>
   )
 }
 

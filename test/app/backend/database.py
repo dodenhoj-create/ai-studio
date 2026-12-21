@@ -613,6 +613,16 @@ async def init_enterprise_meta() -> None:
         except Exception as e:  # noqa: BLE001 — wie 0024
             logger.warning("File-Storage-Migration 0025 teilweise fehlgeschlagen: "
                            "%s — file_storage ggf. nicht bereit.", e)
+    # t_e6bb502e (v009 §4.2): RLS-Härtung der Tier-'public'-Workspace-
+    # Schemata — Schreiben nur Plattform-Admins (Defense-in-Depth neben
+    # den App-Level-Gates in routers/eam.py). Idempotent, best-effort.
+    _PUBLIC_RLS_SQL = _SQL_DIR / "0027_public_workspace_rls.sql"
+    if _PUBLIC_RLS_SQL.is_file():
+        try:
+            await pool.execute(_PUBLIC_RLS_SQL.read_text(encoding="utf-8"))
+        except Exception as e:  # noqa: BLE001 — wie 0024/0025
+            logger.warning("Public-RLS-Migration 0027 teilweise fehlgeschlagen: "
+                           "%s — Public-Workspace-Policies ggf. nicht verschärft.", e)
     _meta_schema_bereit = True
     logger.info("Multi-Tenant Meta-Schema geprueft/erstellt "
                 "(workspaces, memberships, api_keys, RLS FORCE, "

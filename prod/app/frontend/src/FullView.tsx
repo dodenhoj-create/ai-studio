@@ -18,6 +18,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, type EamNode, type EamNodeDetail, type EamNodeUpdate } from './api'
 import AiActEditor, { type SpeicherStatus } from './AiActEditor'
+import { PublicVorlagenKopierenButton, pubVorlagenKontext, wechselZuZielWorkspace } from './PublicVorlagen'
 
 /** Lesbares Label für den Quality-Seal-State. */
 function sealLabel(state: string): { icon: string; text: string; farbe: string } {
@@ -242,6 +243,21 @@ export default function FullView({ nodeId, workspaceId, offen, onSchliessen, onB
   }
 
   const ladeDetail = () => { setReloadTick((t) => t + 1) }
+
+  // t_e6bb502e (v009 §4.2): Public-Vorlagen-Kontext einmalig laden —
+  // gehört der geöffnete Knoten zum Tier-'public'-Workspace, zeigt der
+  // Header den „In meinen Workspace kopieren"-Button (Deep-Clone dieses
+  // Teilbaums + Weiterleitung ins eigene AI Studio).
+  const [pubKontext, setPubKontext] = useState<{ publicWsId: string | null; zielWsId: string | null } | null>(null)
+  useEffect(() => {
+    if (!offen) return
+    let aktiv = true
+    void pubVorlagenKontext().then((k) => {
+      if (aktiv) setPubKontext({ publicWsId: k.publicWsId, zielWsId: k.zielWsId })
+    })
+    return () => { aktiv = false }
+  }, [offen])
+  const istPublicKnoten = !!(pubKontext?.publicWsId && workspaceId === pubKontext.publicWsId)
 
   // Draft-Seeding: wenn neue Detail-Daten ankommen und KEINE Eingaben
   // laufen, wird der Draft aus dem Node befüllt. Laufende Eingaben werden
@@ -727,6 +743,24 @@ export default function FullView({ nodeId, workspaceId, offen, onSchliessen, onB
               >
                 {seal.icon} {seal.text}
               </span>
+            )}
+            {/* t_e6bb502e (v009 §4.2): Per-Knoten-Clone-Button im Public
+                Workspace — kopiert den Teilbaum dieses Knotens in den
+                eigenen Workspace und leitet dorthin weiter. */}
+            {node && istPublicKnoten && (
+              <PublicVorlagenKopierenButton
+                nodeId={node.id}
+                zielWsId={pubKontext?.zielWsId ?? null}
+                onKopiert={(r) => {
+                  // Konzept §4.2 Schritt 3: Weiterleitung ins eigene ⚡ AI
+                  // Studio — Drawer zu, Workspace wechseln, Kopie öffnen.
+                  onSchliessen()
+                  if (r.ziel_wurzel_id) {
+                    setTimeout(() => wechselZuZielWorkspace(
+                      String(pubKontext?.zielWsId), r.ziel_wurzel_id), 150)
+                  }
+                }}
+              />
             )}
             {/* Completion-Ring (Header): Fortschritt kompakt visuell. */}
             {node && completion !== null && (

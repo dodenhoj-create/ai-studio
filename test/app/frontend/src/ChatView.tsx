@@ -22,8 +22,10 @@ import {
   type ChatHealth,
   type ChatNachrichtV008,
   type ChatSession,
+  type EamNode,
 } from './api'
 import { aktiveWorkspaceId } from './UserMenu'
+import { PublicVorlagenKopierenButton, pubVorlagenKontext, wechselZuZielWorkspace, istVorlagenRoot, type PubVorlagenKontext } from './PublicVorlagen'
 
 // ---------------------------------------------------------------- Helfer
 
@@ -272,6 +274,26 @@ function ChatView({ aktiv }: { aktiv: boolean }) {
   const fileRef = useRef<HTMLInputElement | null>(null)
   const streamRef = useRef<HTMLDivElement | null>(null)
   const verlaufLade = useRef<string | null>(null)
+
+  // t_e6bb502e (v008 §5.1/§4.2): 📦 Public Vorlagen in der Chat-Sidebar —
+  // Wurzel-Vorlagen des Public Workspace listen, je Vorlage 1-Klick-Kopie
+  // in den eigenen Workspace (Deep-Clone + Weiterleitung ins AI Studio).
+  const [vorlagen, setVorlagen] = useState<{ ctx: PubVorlagenKontext; items: EamNode[] } | null>(null)
+  useEffect(() => {
+    if (!aktiv) return
+    let da = true
+    void (async () => {
+      const k = await pubVorlagenKontext()
+      if (!da || !k.publicWsId) { if (da) setVorlagen({ ctx: k, items: [] }); return }
+      try {
+        const inv = await api.eamInventory(k.publicWsId, { limit: 30 })
+        if (da) setVorlagen({ ctx: k, items: inv.items })
+      } catch {
+        if (da) setVorlagen({ ctx: k, items: [] })
+      }
+    })()
+    return () => { da = false }
+  }, [aktiv])
 
   // ---------- Sessions laden
   const ladeSessions = useCallback(async (): Promise<ChatSession[]> => {
@@ -587,11 +609,57 @@ function ChatView({ aktiv }: { aktiv: boolean }) {
             </div>
           ))}
         </div>
-        <div style={{
-          borderTop: '1px solid #2a2e35', padding: '8px 10px',
-          fontSize: 11, color: '#6b7280',
-        }}>
-          📦 Vorlagen im Workspace-Switcher (oben rechts)
+        {/* t_e6bb502e (v008 §5.1): 📦 Public Vorlagen — Vorlagen-Gallery in
+            der Chat-Sidebar. Je Vorlage 1-Klick-Kopie in den eigenen
+            Workspace (Deep-Clone), danach Weiterleitung ins AI Studio. */}
+        <div
+          data-testid="chat-public-vorlagen"
+          style={{
+            borderTop: '1px solid #2a2e35', padding: '8px 10px',
+            maxHeight: 200, overflowY: 'auto',
+          }}
+        >
+          <div style={{ fontSize: 11, fontWeight: 600, color: '#9aa0a6', marginBottom: 4 }}>
+            📦 Public Vorlagen
+          </div>
+          {!vorlagen && (
+            <div style={{ fontSize: 10.5, color: '#6b7280' }}>Lade…</div>
+          )}
+          {vorlagen && !vorlagen.ctx.publicWsId && (
+            <div style={{ fontSize: 10.5, color: '#6b7280' }}>
+              Kein Public Workspace vorhanden.
+            </div>
+          )}
+          {vorlagen?.ctx.publicWsId && vorlagen.items.filter(istVorlagenRoot).length === 0 && (
+            <div style={{ fontSize: 10.5, color: '#6b7280' }}>
+              Noch keine Vorlagen enthalten.
+            </div>
+          )}
+          {vorlagen?.ctx.publicWsId && vorlagen.items.filter(istVorlagenRoot).slice(0, 12).map((v) => (
+            <div
+              key={v.id}
+              style={{
+                display: 'flex', alignItems: 'center', gap: 6,
+                padding: '3px 0', fontSize: 11.5, color: '#c8cdd4',
+              }}
+            >
+              <span style={{ flex: 1, minWidth: 0, overflow: 'hidden',
+                textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                title={`${v.name} (${v.node_type})`}>
+                {v.name}
+              </span>
+              <PublicVorlagenKopierenButton
+                compact
+                nodeId={v.id}
+                zielWsId={vorlagen.ctx.zielWsId}
+                onKopiert={(r) => {
+                  if (r.ziel_wurzel_id) {
+                    wechselZuZielWorkspace(String(vorlagen.ctx.zielWsId), r.ziel_wurzel_id)
+                  }
+                }}
+              />
+            </div>
+          ))}
         </div>
       </div>
 

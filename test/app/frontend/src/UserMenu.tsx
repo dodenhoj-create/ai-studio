@@ -487,7 +487,16 @@ function useLoadWorkspaces(setzen: (ws: UserWorkspace[]) => void): void {
       try {
         // v009: authBffMe (BFF-Cookie) statt authMe (Bearer-Token) —
         // nach OIDC-Login gibt es kein Bearer-Token im localStorage.
-        const me = await api.authBffMe()
+        // Fallback authMe: direkte Logins (Registrierung/Passwort) haben
+        // KEIN BFF-Cookie — ohne den Fallback bliebe der Workspace-
+        // Switcher dort leer (t_e6bb502e: Public-Workspace-Wechsel muss
+        // für jeden Login-Weg funktionieren).
+        let me: { user: AuthUser }
+        try {
+          me = await api.authBffMe()
+        } catch {
+          me = await api.authMe()
+        }
         const ws = ((me.user as { workspaces?: UserWorkspace[] }).workspaces) ?? []
         if (aktiv) setzen(ws)
         // Fallback: localStorage auf einen GÜLTIGEN Workspace korrigieren.

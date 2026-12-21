@@ -346,7 +346,8 @@ async def _pg_user_aktualisieren(user_id: str, felder: dict) -> dict | None:
                  if await database.pii_migration_fertig() else
                  {"name", "email"})
     whitelist = whitelist | {"passwort_hash", "rolle", "verified",
-                             "verify_token", "created_at", "subscription"}
+                             "verify_token", "created_at", "subscription",
+                             "phone", "firma"}
     spalten, werte = [], []
     for idx, schluessel in enumerate(felder.keys(), start=2):
         if schluessel not in whitelist:

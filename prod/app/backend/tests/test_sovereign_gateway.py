@@ -417,7 +417,9 @@ class TestGatewayEndpoints:
 
     def test_gateway_status(self):
         import requests
-        r = requests.get(f"{BASE}/api/ai/gateway/status", timeout=10)
+        headers = _login()
+        r = requests.get(f"{BASE}/api/ai/gateway/status",
+                         headers=headers, timeout=10)
         assert r.status_code == 200
         data = r.json()
         assert "provider" in data and "default_chains" in data
@@ -494,7 +496,9 @@ class TestGatewayEndpoints:
 class TestCacheEndpoints:
     def test_cache_status_endpoint(self):
         import requests
-        r = requests.get(f"{BASE}/api/ai/gateway/status", timeout=10)
+        headers = _login()
+        r = requests.get(f"{BASE}/api/ai/gateway/status",
+                         headers=headers, timeout=10)
         data = r.json()
         assert "cache" in data
         assert data["cache"]["cache_url_konfiguriert"] is True
@@ -504,7 +508,7 @@ class TestCacheEndpoints:
         nach PATCH auf einem Knoten → rev+1 → Producer läuft erneut."""
         import requests
         headers = _login()
-        url = f"{BASE}/api/eam/dashboards/ahd-executive/data?workspace_id={WS}"
+        url = f"{BASE}/api/eam/dashboards/konzern-executive/data?workspace_id={WS}"
         a = requests.get(url, headers=headers, timeout=30).json()
         b = requests.get(url, headers=headers, timeout=30).json()
         assert a["kpis"] == b["kpis"]

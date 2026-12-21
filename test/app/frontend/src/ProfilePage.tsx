@@ -8,12 +8,11 @@
  *
  * Route: #/settings/profile
  *
- * Zeigt die Profil-Daten des angemeldeten Users (Name, E-Mail, Rolle,
- * Verifiziert-Status, Account erstellt am, User-ID).
+ * Zeigt die Profil-Daten des angemeldeten Users (Name, E-Mail, Telefon,
+ * Firma, Rolle, Verifiziert-Status, Account erstellt am, User-ID).
  *
  * Daten via GET /api/auth/me (bereits im App-Kontext als `user` vorhanden).
- * Editier-Funktionen (Name ändern, Passwort ändern) folgen, sobald der
- * Backend-Endpoint PATCH /api/auth/me implementiert ist.
+ * Editierbar: Name, Telefon, Firma via PATCH /api/auth/me.
  */
 
 import { useState, useEffect, useRef } from 'react'
@@ -53,24 +52,49 @@ function formatDatum(iso: string): string {
   return d.toLocaleDateString('de-DE', { day: 'numeric', month: 'long', year: 'numeric' })
 }
 
+const INPUT_STYLE: React.CSSProperties = {
+  background: '#14161a', color: '#e8eaed', border: '1px solid #3d5175',
+  borderRadius: 6, padding: '6px 10px', fontSize: 14, width: 240,
+  fontFamily: 'system-ui, sans-serif', outline: 'none',
+}
+const BTN_SAVE: React.CSSProperties = {
+  background: '#1e4d2b', color: '#e8eaed',
+  border: 'none', borderRadius: 6, padding: '6px 14px', fontSize: 13,
+  cursor: 'pointer', fontFamily: 'system-ui, sans-serif',
+}
+
+type EditierbaresFeld = 'name' | 'phone' | 'firma'
+
 export function ProfilePage({ user, onUserUpdated }: { user: AuthUser; onUserUpdated?: (u: AuthUser) => void }) {
-  const [editName, setEditName] = useState(false)
-  const [nameValue, setNameValue] = useState(user.name)
+  const [editFeld, setEditFeld] = useState<EditierbaresFeld | null>(null)
+  const [feldWerte, setFeldWerte] = useState<Record<string, string>>({
+    name: user.name,
+    phone: user.phone ?? '',
+    firma: user.firma ?? '',
+  })
   const [speichernBusy, setSpeichernBusy] = useState(false)
   const [profilFehler, setProfilFehler] = useState('')
   const [profilErfolg, setProfilErfolg] = useState('')
-  const nameInputRef = useRef<HTMLInputElement>(null)
+  const inputRefs = useRef<Record<string, HTMLInputElement | null>>({})
 
-  // Wenn der Parent den user aktualisiert (z.B. nach PATCH), das Input-Feld
-  // synchronisieren — sonst zeigt das Bearbeiten-Feld weiter den alten Namen.
-  useEffect(() => { setNameValue(user.name) }, [user.name])
+  // Wenn der Parent den user aktualisiert (z.B. nach PATCH), die Input-Felder
+  // synchronisieren — sonst zeigen die Bearbeiten-Felder weiter die alten Werte.
+  useEffect(() => {
+    setFeldWerte({
+      name: user.name,
+      phone: user.phone ?? '',
+      firma: user.firma ?? '',
+    })
+  }, [user.name, user.phone, user.firma])
 
-  const nameSpeichern = async () => {
+  const feldSpeichern = async (feld: EditierbaresFeld) => {
     // Ref als verlässliche Quelle: liest den tatsächlichen DOM-Wert,
     // auch wenn React-State durch programmatic value-Setting nicht
     // aktualisiert wurde (z.B. E2E-Browser-Automatisierung).
-    const aktuellerWert = nameInputRef.current?.value ?? nameValue
-    if (!aktuellerWert.trim() || speichernBusy) return
+    const aktuellerWert = inputRefs.current[feld]?.value ?? feldWerte[feld]
+    if (speichernBusy) return
+    // Name darf nicht leer sein; phone/firma dürfen geleert werden
+    if (feld === 'name' && !aktuellerWert.trim()) return
     setSpeichernBusy(true)
     setProfilFehler('')
     setProfilErfolg('')
@@ -78,25 +102,78 @@ export function ProfilePage({ user, onUserUpdated }: { user: AuthUser; onUserUpd
       const res = await fetch('/api/auth/me', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', ...authHeader() },
-        body: JSON.stringify({ name: aktuellerWert.trim() }),
+        body: JSON.stringify({ [feld]: aktuellerWert.trim() }),
       })
       if (!res.ok) {
         const d = await res.json().catch(() => ({}))
         throw new Error(d.detail || `HTTP ${res.status}`)
       }
       const data = await res.json()
-      setProfilErfolg('Name aktualisiert.')
-      setEditName(false)
+      const labelMap: Record<EditierbaresFeld, string> = {
+        name: 'Name', phone: 'Telefon', firma: 'Firma',
+      }
+      setProfilErfolg(`${labelMap[feld]} aktualisiert.`)
+      setEditFeld(null)
       // Collab-Name sofort aktualisieren
       try { window.localStorage.setItem('ki-dev-user', data.user.name) } catch { /* egal */ }
       // Parent-State (App.user) direkt aktualisieren — kein Reload nötig,
-      // der frische Name ist sofort in der ganzen App sichtbar.
+      // die frischen Werte sind sofort in der ganzen App sichtbar.
       onUserUpdated?.(data.user)
     } catch (e) {
       setProfilFehler(e instanceof Error ? e.message : String(e))
     } finally {
       setSpeichernBusy(false)
     }
+  }
+
+  const renderEditierbar = (feld: EditierbaresFeld, label: string, wert: string) => {
+    const isEditing = editFeld === feld
+    return (
+      <div style={ZEILE}>
+        <div style={{ flex: 1 }}>
+          <div style={LABEL}>{label}</div>
+          {isEditing ? (
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <input
+                ref={el => { inputRefs.current[feld] = el }}
+                value={feldWerte[feld] ?? ''}
+                onChange={e => setFeldWerte(prev => ({ ...prev, [feld]: e.target.value }))}
+                onKeyDown={e => {
+                  if (e.key === 'Enter') feldSpeichern(feld)
+                  if (e.key === 'Escape') {
+                    setEditFeld(null)
+                    setFeldWerte(prev => ({ ...prev, [feld]: wert }))
+                  }
+                }}
+                autoFocus
+                style={INPUT_STYLE}
+              />
+              <button
+                onClick={() => feldSpeichern(feld)}
+                disabled={speichernBusy || (feld === 'name' && !(feldWerte[feld]?.trim()))}
+                style={{
+                  ...BTN_SAVE,
+                  background: speichernBusy ? '#2a2e35' : '#1e4d2b',
+                  cursor: speichernBusy ? 'wait' : 'pointer',
+                }}
+              >{speichernBusy ? '…' : 'Speichern'}</button>
+              <button
+                onClick={() => { setEditFeld(null); setFeldWerte(prev => ({ ...prev, [feld]: wert })) }}
+                style={BTN_GHOST}
+              >Abbrechen</button>
+            </div>
+          ) : (
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <span style={WERT}>{wert || '—'}</span>
+              <button
+                onClick={() => setEditFeld(feld)}
+                style={BTN_GHOST}
+              >✏️ Bearbeiten</button>
+            </div>
+          )}
+        </div>
+      </div>
+    )
   }
 
   return (
@@ -122,54 +199,19 @@ export function ProfilePage({ user, onUserUpdated }: { user: AuthUser; onUserUpd
         </div>
 
         {/* Name (editierbar via PATCH /api/auth/me) */}
-        <div style={ZEILE}>
-          <div style={{ flex: 1 }}>
-            <div style={LABEL}>Name</div>
-            {editName ? (
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                <input
-                  ref={nameInputRef}
-                  value={nameValue}
-                  onChange={e => setNameValue(e.target.value)}
-                  onKeyDown={e => { if (e.key === 'Enter') nameSpeichern(); if (e.key === 'Escape') { setEditName(false); setNameValue(user.name) } }}
-                  autoFocus
-                  style={{
-                    background: '#14161a', color: '#e8eaed', border: '1px solid #3d5175',
-                    borderRadius: 6, padding: '6px 10px', fontSize: 14, width: 240,
-                    fontFamily: 'system-ui, sans-serif', outline: 'none',
-                  }}
-                />
-                <button
-                  onClick={nameSpeichern}
-                  disabled={speichernBusy || !nameValue.trim()}
-                  style={{
-                    background: speichernBusy ? '#2a2e35' : '#1e4d2b', color: '#e8eaed',
-                    border: 'none', borderRadius: 6, padding: '6px 14px', fontSize: 13,
-                    cursor: speichernBusy ? 'wait' : 'pointer', fontFamily: 'system-ui, sans-serif',
-                  }}
-                >{speichernBusy ? '…' : 'Speichern'}</button>
-                <button
-                  onClick={() => { setEditName(false); setNameValue(user.name) }}
-                  style={BTN_GHOST}
-                >Abbrechen</button>
-              </div>
-            ) : (
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                <span style={WERT}>{user.name}</span>
-                <button
-                  onClick={() => setEditName(true)}
-                  style={BTN_GHOST}
-                >✏️ Bearbeiten</button>
-              </div>
-            )}
-          </div>
-        </div>
+        {renderEditierbar('name', 'Name', user.name)}
         {profilFehler && (
           <div style={{ color: '#ff6b6b', fontSize: 12, padding: '4px 0' }}>⚠️ {profilFehler}</div>
         )}
         {profilErfolg && (
           <div style={{ color: '#81c995', fontSize: 12, padding: '4px 0' }}>✅ {profilErfolg}</div>
         )}
+
+        {/* Telefon (editierbar via PATCH /api/auth/me) */}
+        {renderEditierbar('phone', 'Telefon', user.phone ?? '')}
+
+        {/* Firma (editierbar via PATCH /api/auth/me) */}
+        {renderEditierbar('firma', 'Firma', user.firma ?? '')}
 
         {/* E-Mail (read-only) */}
         <div style={ZEILE}>

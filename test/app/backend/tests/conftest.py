@@ -238,12 +238,12 @@ def _live_db_loeschen(ids: "set[str]") -> int:
 # - Nur Workspaces, die es vor dem Lauf NICHT gab und die "Mein Workspace"
 #   heißen — fachlich gepflegte Workspaces können nie betroffen sein.
 # - Verwaiste julyve_ws_*-Schematas (neu seit Snapshot) werden ebenfalls
-#   gedroppt; die geschützten Schematas (bbbbbbbb/pub00000) nie.
+#   gedroppt; die geschützten Schematas (bbbbbbbb/a1b2c3d4 Public) nie.
 # - Verweigert sich hart bei Prod-Verdacht ('prod' im DSN), No-Op ohne DSN.
 # - Deaktivierbar via KI_TEST_DB_HYGIENE=0 (gemeinsam mit objekte_index).
 # ---------------------------------------------------------------------------
 
-_WS_GESCHUETZT = ("julyve_ws_bbbbbbbb", "julyve_ws_pub00000")
+_WS_GESCHUETZT = ("julyve_ws_bbbbbbbb", "julyve_ws_a1b2c3d4")
 
 _WS_HYGIENE_CODE = r'''
 import asyncio, json, os, sys
@@ -316,7 +316,7 @@ async def main():
                               "users": geloescht_user, "schemas": gedroppt}))
         elif aktion == "schemas_drop":
             namen = [n for n in sys.argv[2].split(",") if n]
-            gesperrt = {"julyve_ws_bbbbbbbb", "julyve_ws_pub00000"}
+            gesperrt = {"julyve_ws_bbbbbbbb", "julyve_ws_a1b2c3d4"}
             n = 0
             for s in namen:
                 if s not in gesperrt and s.startswith("julyve_ws_"):

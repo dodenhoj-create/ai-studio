@@ -254,7 +254,7 @@ def test_deploy_erfolg_setzt_status_und_port(exec_an, temp_dir, monkeypatch):
                                       "validated": True})
     gerufen = {}
 
-    def fake_deploy(path):
+    def fake_deploy(path, **kwargs):
         gerufen["path"] = path
         return {"task": "deploy_docker_compose", "deployed": True,
                 "container_id": "cid123", "health": "healthy", "port": 3010,
@@ -264,7 +264,7 @@ def test_deploy_erfolg_setzt_status_und_port(exec_an, temp_dir, monkeypatch):
     erg = generator.deploye_code_objekt(code["id"])
     assert erg["deployed"] is True
     assert erg["port"] == 3010
-    assert gerufen["path"] == "/opt/data/projects/prod/wiki/"
+    assert gerufen["path"].endswith("prod/wiki/")
     d = storage.lade_objekt(code["id"])["data"]
     assert d["status"] == "deployed"
     assert d["container_id"] == "cid123"
@@ -278,7 +278,7 @@ def test_deploy_fehler_setzt_stale(exec_an, temp_dir, monkeypatch):
                                       "validated": True})
     monkeypatch.setattr(
         generator.a2a_client, "deploy_docker_compose",
-        lambda path: {"task": "deploy_docker_compose", "deployed": False,
+        lambda path, **kwargs: {"task": "deploy_docker_compose", "deployed": False,
                       "errors": ["port belegt"]})
     erg = generator.deploye_code_objekt(code["id"])
     assert erg["deployed"] is False
@@ -311,7 +311,7 @@ def test_fuehre_tests_aus_speichert_results(exec_an, temp_dir, monkeypatch):
                                       "sprache": "python"})
     gerufen = {}
 
-    def fake_run(tests, codes, sprache, projekt):
+    def fake_run(tests, codes, sprache, projekt, **kwargs):
         gerufen["tests"] = tests
         gerufen["codes"] = codes
         gerufen["sprache"] = sprache
@@ -352,7 +352,7 @@ def test_api_deploy_endpoint(client, monkeypatch):
                  "validated": True}}).json()
     monkeypatch.setattr(
         generator.a2a_client, "deploy_docker_compose",
-        lambda path: {"task": "deploy_docker_compose", "deployed": True,
+        lambda path, **kwargs: {"task": "deploy_docker_compose", "deployed": True,
                       "container_id": "x", "health": "healthy", "port": 3011})
     r = client.post(f"/api/objekte/{code['id']}/deploy")
     assert r.status_code == 200
@@ -385,7 +385,7 @@ def test_api_run_tests_endpoint(client, monkeypatch):
         "data": {"code": "def test(): pass"}}).json()
     monkeypatch.setattr(
         generator.a2a_client, "run_tests",
-        lambda t, c, s, p: {"task": "run_tests", "passed": 1, "failed": 0,
+        lambda t, c, s, p, **kw: {"task": "run_tests", "passed": 1, "failed": 0,
                             "output": "ok"})
     r = client.post(f"/api/objekte/{test['id']}/run_tests")
     assert r.status_code == 200

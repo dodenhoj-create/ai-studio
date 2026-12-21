@@ -79,6 +79,64 @@ def test_fremder_user_403_oder_404(idor, konzept_dir):
     assert GEHEIM not in r.text
 
 
+def _viewer_hinzufuegen(idor):
+    """user_b als viewer zu user_a's Projekt hinzufuegen."""
+    c, tok_a = idor["client"], idor["user_a"]["token"]
+    pid = idor["projekt"]["id"]
+    user_b_id = idor["user_b"]["user"]["id"]
+    r = c.post(f"/api/projekte/{pid}/mitglied",
+               json={"user_id": user_b_id, "rolle": "viewer"},
+               headers=_h(tok_a))
+    assert r.status_code == 201, r.text
+
+
+def test_viewer_kein_konzept_datei_403(idor, konzept_dir):
+    """Viewer (nicht Admin/Owner) bekommt 403 auf /api/konzept-datei."""
+    _viewer_hinzufuegen(idor)
+    k = _konzept_mit_quelldatei(idor)
+    r = idor["client"].get("/api/konzept-datei",
+                           params={"pfad": PFAD, "objekt_id": k["id"]},
+                           headers=_h(idor["user_b"]["token"]))
+    assert r.status_code == 403, r.text
+    assert GEHEIM not in r.text
+
+
+def test_viewer_kein_source_files_in_liste(idor, konzept_dir):
+    """Viewer sieht source_files nicht in GET /api/objekte."""
+    _viewer_hinzufuegen(idor)
+    _konzept_mit_quelldatei(idor)
+    r = idor["client"].get("/api/objekte",
+                           headers=_h(idor["user_b"]["token"]))
+    assert r.status_code == 200, r.text
+    for obj in r.json():
+        data = obj.get("data") or {}
+        assert "source_files" not in data, (
+            f"Viewer darf keine source_files sehen: {obj['id']}")
+
+
+def test_viewer_kein_source_files_in_detail(idor, konzept_dir):
+    """Viewer sieht source_files nicht in GET /api/objekte/{oid}."""
+    _viewer_hinzufuegen(idor)
+    k = _konzept_mit_quelldatei(idor)
+    r = idor["client"].get(f"/api/objekte/{k['id']}",
+                           headers=_h(idor["user_b"]["token"]))
+    assert r.status_code == 200, r.text
+    data = r.json().get("data") or {}
+    assert "source_files" not in data, (
+        "Viewer darf keine source_files im Detail sehen")
+
+
+def test_admin_sieht_source_files_in_detail(idor, konzept_dir):
+    """Admin/Owner sieht source_files weiterhin in GET /api/objekte/{oid}."""
+    k = _konzept_mit_quelldatei(idor)
+    r = idor["client"].get(f"/api/objekte/{k['id']}",
+                           headers=_h(idor["user_a"]["token"]))
+    assert r.status_code == 200, r.text
+    data = r.json().get("data") or {}
+    assert data.get("source_files") == [PFAD], (
+        "Admin/Owner muss source_files sehen")
+
+
 def test_unbekanntes_objekt_404(idor, konzept_dir):
     r = idor["client"].get("/api/konzept-datei",
                            params={"pfad": PFAD, "objekt_id": "gibtsnicht"},
