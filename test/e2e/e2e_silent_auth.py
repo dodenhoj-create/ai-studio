@@ -60,6 +60,11 @@ def website_login(ctx):
     """User-Weg: Website -> Navbar 'Login' -> IDM-Formular -> zurueck auf Website."""
     page = ctx.new_page()
     page.goto(WEB + "/", wait_until="networkidle")
+    # Silent-Auth-Roundtrip abwarten (frischer Kontext: SilentAuthBoot leitet
+    # einmalig zum IDM, das ohne Session ?sso=none zurueckgibt) — erst danach
+    # klicken, sonst race zwischen Klick und Top-Level-Redirect.
+    page.wait_for_timeout(3000)
+    page.wait_for_load_state("networkidle")
     page.locator("nav a[href='/api/auth/login']").first.click()
     idm_form_login(page)
     page.wait_for_url(lambda u: urlparse(u).hostname == urlparse(WEB).hostname, timeout=30000)
@@ -203,18 +208,18 @@ def test_h(browser):
 
 
 def website_login_via_sso(ctx):
-    """Website-Session per Login-Klick OHNE Passwort (Master-Session aktiv):
-    Navbar 'Login' -> /api/auth/login -> IDM authorize -> Silent (idm_sso
-    vorhanden) -> Callback -> BFF-Session. Das ist der aktuell implementierte
-    SSO-Handoff Studio -> Website. BEKANnte LUECKE: die Website versucht beim
-    blossen OEFFNEN ohne lokale Session noch KEINEN automatischen Silent-Auth
-    (prompt=none) — Konzept v010 §16.6 Kommentar 'beide Richtungen', Follow-up
-    Task. Solange setzt dieser Helfer die Session auf dem User-Weg."""
+    """Website-Session per BLOSSEM OEFFNEN (Konzept v010 §16.6.2a, 'beide
+    Richtungen' — Login-Symmetrie Studio -> Website): goto WEB -> kein
+    julyve_web_session -> /api/me = 401 -> SilentAuthBoot loest EINMALIG
+    einen Top-Level-Redirect /api/auth/login?prompt=none&return_to=/ aus
+    -> IDM hat Master-Session (idm_sso) -> Callback -> BFF-Session -> die
+    Seite wird eingeloggt zurueckgerendert (Navbar zeigt Avatar).
+    KEIN Login-Klick, kein Passwort-Formular."""
     wp = ctx.new_page()
     wp.goto(WEB + "/", wait_until="networkidle")
-    wp.locator("nav a[href='/api/auth/login']").first.click()
-    wp.wait_for_url(lambda u: urlparse(u).hostname == urlparse(WEB).hostname,
-                    timeout=30000)
+    # Silent-Auth-Roundtrip abwarten: nach networkidle kurz stabilisieren
+    # (Redirect laeuft nach dem ersten Rendern des Boots asynchron an).
+    wp.wait_for_timeout(3000)
     wp.wait_for_load_state("networkidle")
     return wp
 
@@ -239,11 +244,13 @@ def test_i(browser):
           studio_logged_in(studio_state(sp)), "")
     wp = website_login_via_sso(ctx)
     me = wp.evaluate("fetch('/api/me',{cache:'no-store'}).then(r=>r.json()).catch(()=>({}))")
-    check("I: Website eingeloggt via SSO (Login-Klick, KEIN Passwort-Formular)",
+    check("I: Website eingeloggt via Silent Auth beim Oeffnen (KEIN Klick, KEIN Passwort-Formular)",
           bool(me.get("authenticated") or me.get("user") or me.get("email")),
           json.dumps({"authenticated": me.get("authenticated")}))
     studio_logout(sp, ctx)
     wp.reload(wait_until="networkidle")
+    wp.wait_for_timeout(3000)  # Silent-Auth-Roundtrip abwarten
+    wp.wait_for_load_state("networkidle")
     me2 = wp.evaluate("fetch('/api/me',{cache:'no-store'}).then(r=>r.json()).catch(()=>({}))")
     nav_login = wp.locator("nav a[href='/api/auth/login']").count()
     check("I: Abmelden im AI Studio -> Website ausgeloggt",
@@ -258,6 +265,8 @@ def test_d(browser, ctx, wp, sp):
     check("D: Abmelden im AI Studio -> Website erreicht", urlparse(sp.url).hostname == urlparse(WEB).hostname, sp.url)
     # Website zeigt ausgeloggt
     sp.goto(WEB + "/", wait_until="networkidle")
+    sp.wait_for_timeout(3000)  # Silent-Auth-Roundtrip abwarten
+    sp.wait_for_load_state("networkidle")
     me = sp.evaluate("fetch('/api/me',{cache:'no-store'}).then(async r=>({s:r.status,j:await r.json().catch(()=>({}))}))")
     nav_login = sp.locator("nav a[href='/api/auth/login']").count()
     check("D: Website ausgeloggt (Navbar 'Login' sichtbar)", nav_login >= 1 and not me["j"].get("authenticated"),
