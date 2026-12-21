@@ -4003,6 +4003,19 @@ def _landscape_knoten(gid: str, name: str, node_type: str,
     }
 
 
+# Task t_5635aab2: Technische Artefakte, die NICHT in den Landscape-Explorer
+# gehören (der Baum ist fachlich — idee/konzept/prozess/attribut). Jeder
+# Konzept-Generierungslauf erzeugt laufend neue datenmodell-Kinder ("Request"/
+# "Entitaet"), code/test/modul/design/entscheidungstabelle ebenso — ein
+# Endpoint-Filter ist die einzige dauerhafte Lösung (Cleanup allein reicht
+# nicht). 'attribut' bleibt bewusst SICHTBAR: Attribute sind fachliche
+# Merkmale eines Objekts (z.B. "Kundennr"), keine technischen Artefakte —
+# nur Generator-Nebenprodukte wären technisch. Mit Julian abgestimmt (21.12.).
+LANDSCAPE_TECHNISCHE_TYPEN = frozenset({
+    "datenmodell", "code", "test", "modul", "design", "entscheidungstabelle",
+})
+
+
 async def _landscape_idee_baum(
     conn: asyncpg.Connection,
 ) -> tuple[list[dict], int]:
@@ -4011,6 +4024,12 @@ async def _landscape_idee_baum(
     Qualifizierter Tabellen-Name (database.PG_SCHEMA, wie database.py
     _t_objekte), da der search_path innerhalb der _eam_conn auf das
     Workspace-Schema zeigt. Fehlt die Tabelle (Index nie gebaut) → leere Liste.
+
+    Technische Typen (LANDSCAPE_TECHNISCHE_TYPEN) werden ausgeblendet: ein
+    Kind dessen direkter Parent gefiltert wurde, hängt sich an den nächsten
+    sichtbaren Vorfahren (Verwaisten-Ketten heilen so selbst); hat es keinen
+    sichtbaren Vorfahren, wird es Wurzel. idee_gesamt zählt nur sichtbare
+    fachliche Objekte.
     """
     schema = getattr(database, "PG_SCHEMA", "") or ""
     tabelle = f'"{schema}".objekte_index' if schema else "objekte_index"
@@ -4020,21 +4039,40 @@ async def _landscape_idee_baum(
     except asyncpg.exceptions.UndefinedTableError:
         return [], 0
 
+    # Task t_5635aab2: Alle Parent-Beziehungen merken (auch für gefilterte
+    # Objekte — der Vorfahren-Walkup braucht die komplette Kette), aber nur
+    # fachliche Objekte in den Baum aufnehmen.
+    alle_parents: dict[str, str | None] = {}
     objekte: dict[str, dict] = {}
-    parents: dict[str, str | None] = {}
     for r in rows:
         oid = str(r["id"])
+        alle_parents[oid] = str(r["parent"]) if r["parent"] is not None else None
+        if str(r["type"]) in LANDSCAPE_TECHNISCHE_TYPEN:
+            continue  # technisches Artefakt → nicht im Landscape-Baum
         objekte[oid] = _landscape_knoten(
             oid, str(r["title"] or oid), str(r["type"]), r["status"])
-        parents[oid] = str(r["parent"]) if r["parent"] is not None else None
+
+    def _sichtbarer_vorfahre(oid: str) -> str | None:
+        """Nächster sichtbarer Vorfahre: Parent-Kette hochlaufen (Zyklus-
+        sicher via Tiefenlimit)."""
+        gesehen = {oid}
+        parent = alle_parents.get(oid)
+        while parent and parent not in gesehen:
+            if parent in objekte:
+                return parent
+            gesehen.add(parent)
+            parent = alle_parents.get(parent)
+        return None
 
     kinder: dict[str, list[str]] = {}
     wurzeln: list[str] = []
-    for oid, parent in parents.items():
-        if parent and parent in objekte:
-            kinder.setdefault(parent, []).append(oid)
+    for oid in objekte:
+        vorfahre = _sichtbarer_vorfahre(oid)
+        if vorfahre:
+            kinder.setdefault(vorfahre, []).append(oid)
         else:
-            # parent IS NULL ODER verwaist (Ziel-Objekt wurde entfernt)
+            # kein Parent ODER kein sichtbarer Vorfahre (komplett gefilterte
+            # Kette / verwaistes Ziel-Objekt) → Wurzel
             wurzeln.append(oid)
 
     def _baue(oid: str, laufend: set[str]) -> dict:

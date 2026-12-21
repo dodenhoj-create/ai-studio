@@ -662,7 +662,7 @@ function LandscapeFlow({ workspaceId, onNodeClick }: Props) {
           padding: '10px 16px', borderBottom: '1px solid #2a2e35',
         }}
       >
-        <span style={{ fontSize: 17, fontWeight: 700 }}>🌳 Landscape</span>
+        <span style={{ fontSize: 17, fontWeight: 700 }}>🌳 Landschaft</span>
         <span data-testid="landscape-kopf" style={{ fontSize: 12, color: '#6b7280' }}>
           {daten
             ? `${daten.name} · ${daten.stats.business_capabilities} BCs · ` +
