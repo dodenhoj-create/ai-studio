@@ -5,14 +5,32 @@ Legt die konzeptgemäße Startmenge an Vorlagen im Tier-'public'-Workspace
 (feste UUID a1b2c3d4-0000-0000-0000-000000000001, Schema julyve_ws_a1b2c3d4)
 an — identisch auf Test und Prod einsetzbar:
 
-  1. Referenz-Architektur „KI-Plattform (DSGVO + AI Act konform)"
+  1. Referenz-Architektur „KI-Plattform (DSGVO + AI Act konform)“
      (Application + 3 ITComponents + Interface + DataObject + Kanten)
-  2. Docker-Compose-Stack „FastAPI + PostgreSQL + Redis" (TechnicalStack
+  2. Docker-Compose-Stack „FastAPI + PostgreSQL + Redis“ (TechnicalStack
      mit fertiger compose.yaml in den Properties)
-  3. 2^n-Entscheidungstabelle „Cloud-Region-Auswahl (DSGVO)" (idee-Wurzel
+  3. 2^n-Entscheidungstabelle „Cloud-Region-Auswahl (DSGVO)“ (idee-Wurzel
      + entscheidungstabelle-Kind im nativen Frontend-Schema)
-  4. TOGAF-Zielbild „Enterprise Architecture Management" (Objective-Wurzel
+  4. TOGAF-Zielbild „Enterprise Architecture Management“ (Objective-Wurzel
      + 4 BusinessCapabilities + 2 Prozesse)
+
+t_710b0da8 (Erweiterung): 5 ausgewählte Anwendungen aus dem
+AI-Studio-Test-Workspace (julyve_ws_bbbbbbbb) als Vorlagen:
+
+  5. „n8n Workflow Vorlage“ (Application, ACTIVE) — Export aus TEST
+  6. „REST-API + PostgreSQL Vorlage“ (Application, ACTIVE) — Export aus TEST
+  7. „Static Website Vorlage“ (Application, ACTIVE) — Export aus TEST
+  8. „Julyve Website (Referenz-Deploy)“ — ANONYMISIERT: nur die fachlichen
+     Knoten (Application + CMS-Interface), Ports/Hostnamen/Tunnel-Config
+     entfernt; Staging- und CMS-Instanzen bewusst NICHT exportiert
+  9. „AI Studio — Enterprise AI Software Factory (Open Source)“ — Showcase,
+     verweist nur auf das öffentliche GitHub-Repo (dodenhoj-create/ai-studio,
+     JASL); keine internen Konzept-Details
+
+Nicht übernommen (bewusst): Kanten auf BusinessCapability-Strukturknoten
+des Test-Workspace (Workflow Automation, Data Infrastructure, Web & CMS) —
+Vorlagen bleiben self-contained. Exclude-Liste (AVS, IDM, Hermes, Trading,
+Ngrok, RE-Reste, Betriebs-Infrastruktur) unberührt.
 
 Eigenschaften:
   - Idempotent: deterministische UUIDs (uuid5 über NAMESPACE + vorlage_id)
@@ -289,6 +307,109 @@ def vorlagen() -> tuple[list[dict], list[dict]]:
         "Monatliches Board über Technology-Radar-Ein-/-Ausgaben: neue "
         "Stacks zulassen, veraltete auslaufen, Duplikate konsolidieren.",
         {"vorlage": True, "vorlage_root": t4}))
+
+    # ---------- T5-T9: Anwendungs-Vorlagen aus TEST (t_710b0da8; anonymisiert) ----------
+    t5 = "tpl_n8n_workflow"
+    t6 = "tpl_restapi_postgres"
+    t7 = "tpl_static_website"
+    t8 = "tpl_julyve_website"
+    t9 = "tpl_ai_studio_showcase"
+
+    # 5/6/7: Single-Node-Vorlagen (Application, ACTIVE) — Export aus dem
+    # Test-Workspace; Properties = Compliance-Flags der Quelle (ohne
+    # _v008_template-Metadaten), keine Secrets/Endpunkte enthalten.
+    nodes.append(node(
+        t5, "Application", "LAYER_1_EAM",
+        "n8n Workflow Vorlage",
+        f"root.{WS_SHORT}.Application.{vid(t5).replace('-', '')}",
+        "Automatisierungs-Vorlage: n8n-Workflow-Container mit Webhook-"
+        "Entrypoint und Postgres-Backend.",
+        {"vorlage": True, "vorlage_kategorie": "Workflow-Automatisierung",
+         "has_rls": False, "has_sbom": True, "agent_type": "orchestrator",
+         "has_audit_log": True, "has_agent_self": True, "has_encryption": False,
+         "ai_act_category": "limited_risk", "compliance_floor": False,
+         "secure_by_design": False, "agentic_by_design": True,
+         "pii_classification": "none", "has_decision_tables": False,
+         "human_approval_required": False},
+        "ACTIVE"))
+    nodes.append(node(
+        t6, "Application", "LAYER_1_EAM",
+        "REST-API + PostgreSQL Vorlage",
+        f"root.{WS_SHORT}.Application.{vid(t6).replace('-', '')}",
+        "Standard-Vorlage: FastAPI + PostgreSQL 17, Healthcheck, "
+        "benannte Volumes, .env.example, kein latest-Tag.",
+        {"vorlage": True, "vorlage_kategorie": "REST-API-Stack",
+         "has_rls": True, "has_sbom": True, "has_audit_log": True,
+         "has_agent_self": False, "has_encryption": True,
+         "ai_act_category": "limited_risk", "application_type": "Referenz",
+         "compliance_floor": True, "secure_by_design": True,
+         "agentic_by_design": False, "pii_classification": "personal",
+         "has_decision_tables": False, "business_criticality": "low",
+         "human_approval_required": False},
+        "ACTIVE"))
+    nodes.append(node(
+        t7, "Application", "LAYER_1_EAM",
+        "Static Website Vorlage",
+        f"root.{WS_SHORT}.Application.{vid(t7).replace('-', '')}",
+        "Statische Website mit CDN-Kanten, Build-Pipeline und "
+        "Health-Check-Deployment.",
+        {"vorlage": True, "vorlage_kategorie": "Static Website",
+         "has_rls": False, "has_sbom": False, "has_audit_log": False,
+         "has_agent_self": False, "has_encryption": False,
+         "ai_act_category": "minimal_risk", "compliance_floor": False,
+         "secure_by_design": False, "agentic_by_design": False,
+         "pii_classification": "none", "has_decision_tables": False,
+         "human_approval_required": False},
+        "ACTIVE"))
+
+    # 8: Julyve-Website als anonymisierter Referenz-Deploy — nur die
+    # fachlichen Knoten (Application + CMS-Interface). Entfernt: interne
+    # Ports, Staging-Hostname, Cloudflare-Tunnel-Details; julyve.de
+    # (oeffentliche Domain) bleibt genannt.
+    nodes.append(node(
+        t8, "Application", "LAYER_1_EAM",
+        "Julyve Website (Referenz-Deploy, anonymisiert)",
+        f"root.{WS_SHORT}.Application.{vid(t8).replace('-', '')}",
+        "Referenz-Deploy einer Firmenwebsite: julyve.de (Next.js mit "
+        "Headless-CMS). Anonymisiert — Ports, interne Hostnamen und "
+        "Tunnel-Konfigurationen entfernt, fachliche Struktur unverändert.",
+        {"vorlage": True, "vorlage_kategorie": "Referenz-Deploy (anonymisiert)",
+         "anonymisiert": True,
+         "has_rls": False, "has_sbom": True, "has_audit_log": True,
+         "has_agent_self": False, "has_encryption": False,
+         "ai_act_category": "limited_risk", "compliance_floor": True,
+         "secure_by_design": True, "agentic_by_design": False,
+         "pii_classification": "personal", "has_decision_tables": False,
+         "human_approval_required": False},
+        "ACTIVE"))
+    nodes.append(node(
+        f"{t8}_cms", "Interface", "LAYER_1_EAM",
+        "Website → Directus CMS",
+        f"root.{WS_SHORT}.Application.{vid(t8).replace('-', '')}"
+        f".Interface.directus_cms",
+        "Headless-CMS-Anbindung (Directus REST API) für Content-"
+        "Delivery auf der Website.",
+        {"vorlage": True, "vorlage_root": t8}))
+    edges.append(edge(
+        f"{t8}_e1", t8, f"{t8}_cms", "relApplicationToInterface"))
+
+    # 9: AI-Studio-Showcase — verweist ausschließlich auf das öffentliche
+    # GitHub-Repo (dodenhoj-create/ai-studio, JASL v1.0). Keine internen
+    # Konzept-Details (Pricing, Roadmap, interne IPs).
+    nodes.append(node(
+        t9, "Application", "LAYER_1_EAM",
+        "AI Studio — Enterprise AI Software Factory (Open Source)",
+        f"root.{WS_SHORT}.Application.{vid(t9).replace('-', '')}",
+        "Showcase-Referenz auf das öffentliche GitHub-Repo "
+        "(dodenhoj-create/ai-studio, Lizenz JASL v1.0): Plattform für "
+        "KI-gestützte Softwarefabrikation und Enterprise Architecture "
+        "Management — Reverse Engineering, Konzept- und Code-Generierung "
+        "über agent-native Schnittstellen, Multi-Tenant PostgreSQL mit "
+        "Row-Level Security.",
+        {"vorlage": True, "vorlage_kategorie": "Showcase (Open Source)",
+         "github_url": "https://github.com/dodenhoj-create/ai-studio",
+         "lizenz": "JASL v1.0"},
+        "ACTIVE"))
 
     return nodes, edges
 
