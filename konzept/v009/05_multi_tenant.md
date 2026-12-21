@@ -10,27 +10,20 @@
 
 Um neuen und bestehenden Nutzern sofort lauffähige Referenz-Architekturen, Docker-Compose-Stacks, Entscheidungstabellen und vollständige TOGAF-Bäume an die Hand zu geben, stellt Julyve AI Studio ab v008 einen mandantenübergreifend lesbaren **Public Workspace** bereit:
 
-- **Feste Parameter (produktiv eingerichtet auf Test und Prod, 21.12.2026):**
+- **Feste Parameter (bereits produktiv eingerichtet):**
   - **Workspace-UUID:** `a1b2c3d4-0000-0000-0000-000000000001`
   - **Name & Slug:** `"Public Vorlagen"` (`/w/public-vorlagen`)
-  - **Schema:** `julyve_ws_a1b2c3d4` (mit aktivem RLS, FORCE ROW LEVEL SECURITY)
+  - **Schema:** `julyve_ws_a1b2c3d4` (mit aktivem RLS)
   - **Tier:** `public` (Spezial-Tier: Read-Only für alle authentifizierten Plattform-Nutzer; Schreibrechte exklusiv für Plattform-Admins wie Julian Dodenhoff).
 - **Zugriffs- & Sicherheitsmodell (RLS für Tier `public`):**
   - Jeder registrierte Nutzer der Plattform erhält impliziten Lesezugriff (`stakeholder_viewer`-Äquivalent) auf `a1b2c3d4-0000-0000-0000-000000000001`, ohne dass für jeden neuen User manuell eine Zeile in `workspace_memberships` angelegt werden muss.
   - Schreibende API-Calls (`POST`/`PATCH`/`DELETE` auf Knoten, Kanban-Tasks oder Deployments) sind im `public`-Workspace durch die RLS-Policy und das Backend strikt auf Mitglieder mit `workspace_privilege IN ('owner', 'admin')` beschränkt.
-  - **Enforcement-Realität (t_e6bb502e, 21.12.2026):** Der App-Pool verbindet sich als DB-Superuser — PostgreSQL-RLS greift für Superuser-Verbindungen nicht. Die *wirksame* Enforcement-Schicht sind daher die **App-Level-Gates** in `routers/eam.py` (`_gate_lesezugriff` in `_eam_conn`: Lesen nur mit aktiver Membership ODER Tier `public`; `_gate_schreibrechte` auf allen EAM-/Kanban-Mutations-Endpunkten: Tier `public` → nur Membership admin/owner, normale Workspaces → Membership admin/owner/member; das JWT-Rollen-Fallback `users.rolle='admin'` berechtigt ohne Membership-Zeile nicht mehr). Die Migration `0027_public_workspace_rls.sql` verschärft zusätzlich die DB-Policies des Public-Schemas (INSERT/UPDATE/DELETE nur `org_super_admin`/`chief_architect`) als Defense-in-Depth für den Fall, dass der Pool je als unprivilegierter DB-User verbindet. Dev-Mode-Fallback-User (`id='user'`) bleibt von den Gates ausgenommen.
-- **„Kopieren in meinen Workspace“-Mechanismus (implementiert als `POST /api/eam/public-clone`, Body `{workspace_id, node_id?}`):**
-  - An jedem Projekt (`idee` / `Application`) im Public Workspace sowie in der `💬 Chat`-Sidebar und in der `📦 Public Vorlagen-Gallery` im `More ▾`-Menü (v008 §5.1) befindet sich der Button **`[📥 In meinen Workspace kopieren]`** (Detailansicht: FullView/FullViewPage-Header; Per-Knoten-Button klont nur den ltree-Teilbaum dieses Knotens, ohne `node_id` alle Vorlagen-Wurzelbäume).
+- **„Kopieren in meinen Workspace“-Mechanismus (`POST /api/v1/workspaces/{target_ws_id}/clone-from-public`):**
+  - An jedem Projekt (`idee` / `Application`) im Public Workspace sowie direkt im `💬 Chat` befindet sich der Button **`[📥 In meinen Workspace kopieren]`**.
   - **Atomarer Deep-Clone Algorithmus:**
-    1. Liest den ausgewählten Wurzel-Knoten und seinen gesamten `ltree`-Teilbaum (`WHERE hierarchy_path <@ $source_path`) inkl. aller internen Kanten (`architecture_edges`) aus `julyve_ws_a1b2c3d4`. Die relative Teilbaum-Verschachtelung bleibt beim Umschreiben der Pfade erhalten (nur der Wurzel-Präfix wird ersetzt).
-    2. Generiert eine deterministische UUID-Mapping-Tabelle (`old_uuid → new_uuid`), schreibt die neuen `ltree`-Pfade auf das Ziel-Schema `julyve_ws_{target}` um und setzt den aufrufenden Nutzer als initialen `business_owner_id` und `it_owner_id`. Idempotent: bereits geklonte Knoten (Stempel `properties.clone_source_workspace_id` + `clone_quelle_id`) werden übersprungen, keine Duplikate.
-    3. Erzeugt im Ziel-Workspace einen abgeschlossenen `kanban_tasks`-Eintrag (`DEV_MUTATION`, Status `COMPLETED`, Titel `"Importiert aus Public Vorlagen: <Name>"`) für den lückenlosen Audit-Trail und leitet den Nutzer direkt in sein `⚡ AI Studio` weiter (aktiver Workspace wird umgeschaltet, die Kopie öffnet sich).
-  - **Ziel-Gate:** Der Aufrufer benötigt Schreibrechte im ZIEL-Workspace (Membership admin/owner/member) — Klonen in fremde Workspaces ist untersagt.
-- **Vorlagen-Startinhalt (Seed, `backend/scripts/public_vorlagen_seed.py`, deterministische UUIDs, idempotent):**
-  1. *Referenz: KI-Plattform (DSGVO + AI Act konform)* — Application + 3 ITComponents (LLM-Gateway EU, PostgreSQL 17 RLS, Redis) + REST-Interface + Prompt-Log-DataObject + 5 Kanten.
-  2. *Vorlage: Docker-Compose-Stack FastAPI + PostgreSQL + Redis* — TechnicalStack mit fertiger `compose.yaml` in den Properties.
-  3. *Vorlage: Cloud-Region-Auswahl (2^n Entscheidungstabelle, DSGVO)* — idee-Wurzel + vollständige 8-Regeln-Entscheidungstabelle im nativen Frontend-Schema.
-  4. *Vorlage: TOGAF-Zielbild Enterprise Architecture Management* — Objective-Wurzel + 4 BusinessCapabilities + 2 Beispiel-Prozesse.
+    1. Liest den ausgewählten Wurzel-Knoten und seinen gesamten `ltree`-Teilbaum (`WHERE hierarchy_path <@ $source_path`) inkl. aller internen Kanten (`architecture_edges`) und Code-/Template-Artefakte aus `julyve_ws_a1b2c3d4`.
+    2. Generiert eine deterministische UUID-Mapping-Tabelle (`old_uuid → new_uuid`), schreibt die neuen `ltree`-Pfade auf das Ziel-Schema `julyve_ws_{target}` um und setzt den aufrufenden Nutzer als initialen `business_owner_id` und `it_owner_id`.
+    3. Erzeugt im Ziel-Workspace einen abgeschlossenen `kanban_tasks`-Eintrag (`DEV_MUTATION`, Status `COMPLETED`, Titel `"Importiert aus Public Vorlagen: <Name>"`) für den lückenlosen Audit-Trail und leitet den Nutzer direkt in sein `⚡ AI Studio` weiter.
 
 ### 4.3 Zweistufiges RBAC-Modell (Plattform-Privileg vs. Fachliche EAM-Rolle)
 

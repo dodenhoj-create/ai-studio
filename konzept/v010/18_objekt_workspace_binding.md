@@ -1,6 +1,6 @@
 # Kapitel 17 — Durchgängiges Workspace- und User-Binding für AI-Studio-Objekte (Filesystem) & EAM-Inventory (PostgreSQL)
 
-**Objekt-ID:** `konzept-ws-binding-17` | **Typ:** konzept | **Status:** verbindlich | **Konzept-Version:** v009  
+**Objekt-ID:** `konzept-ws-binding-17` | **Typ:** konzept | **Status:** verbindlich | **Konzept-Version:** v010  
 **Referenzierte Kernkonzepte:** Kapitel 04 (Multi-Tenant-Architektur & Zweistufiges RBAC), Kapitel 15 (`konzept-ws-invite-15`, Workspace-Invite), Kapitel 16 (`konzept-sso-16`, Zentraler SSO-Session-Broker), `konzept-c4e3e9` (IDM-System)
 
 ---
@@ -175,7 +175,7 @@ Ein Nutzer besitzt genau einen `default_workspace_id` (für den initialen Redire
 |    slug (UNIQUE, z.B. 'acme-prod')|
 |    schema_name ('julyve_ws_...')  |
 | FK owner_user_id (NOT NULL)       |
-|    tier ('free'|'pro'|'public')   |
+|    tier ('free'|'starter'|'team'|'business_cloud'|'enterprise_sovereign'|'public'|'internal')   |
 +-----------------------------------+
 ```
 
@@ -199,7 +199,7 @@ Um Brüche zwischen den groben UI-/IDM-Einladungsrollen aus Kapitel 15 (`owner`,
 > `julyve_enterprise.workspace_memberships` ist zur Laufzeit die **autoritative Quelle** für Autorisierung — nicht ein potenziell veraltetes `workspaces`-Array im JWT-Claim. Ein User, der per Invite einem Workspace beitritt, hat bis zum Token-Refresh ein Access-Token ohne den neuen Workspace. Die Middleware prüft daher immer gegen `workspace_memberships` (Datenbank), nicht gegen JWT-Claims.
 
 > **Architekten-Entscheid `AD-v009-17-08` (Tier-Enum Erweiterung):**
-> Das `CHECK`-Constraint / Enum in `julyve_enterprise.workspaces.tier` wird um `'internal'` erweitert (für Quarantäne-Workspace und interne System-Workspaces). Vollständiges Enum: `'free'`, `'pro'`, `'public'`, `'internal'`, `'enterprise'`.
+> Das `CHECK`-Constraint / Enum in `julyve_enterprise.workspaces.tier` umfasst verbindlich (v010-harmonisiert mit `AD-v010-01` & Kapitel 04/05): `'public'`, `'internal'`, `'free'`, `'starter'`, `'team'`, `'business_cloud'`, `'enterprise_sovereign'`.
 
 ### 17.3.4 Verteilte Transaktionssicherung (Saga-Pattern)
 
@@ -371,20 +371,6 @@ Die Umsetzung erfolgt kontrolliert in fünf sequenziellen Phasen auf `TEST` (`ai
    * `neuesObjekt(workspace_id, ...)`: Setzt zwingend `workspace_id` und `owner_user_id` aus dem validierten Auth-Context (siehe 17.2.2).
 3. Abschaltung sämtlicher ungescopter Legacy-Routen (`/api/objekte` ohne Workspace-Bezug liefert `HTTP 410 Gone` bzw. wird zwingend über `X-Workspace-Id` validiert).
 
-#### Build-Block (t_262ebf4d): `objekte_index.workspace_id` — implementierte Scoping-Regel
-
-Das implementierte System führt den Metadaten-Index REAL als global per Platform-Schema (`aistudio_test` / `aistudio_prod`, Tabelle `objekte_index`) — nicht als `fs_object_index` je Tenant-Schema wie oben skizziert. Die Mandanten-Klammer ist deshalb auf die Tabelle selbst zu legen; folgende Regeln gelten verbindlich für alle künftigen abgeleiteten Endpoints (Build-blocks):
-
-| Baustein | Regel |
-| --- | --- |
-| **Spalte** | `objekte_index.workspace_id TEXT NULL` (Migration 0026, idempotent `ADD COLUMN IF NOT EXISTS`; `database.init_schema()` heilt bei jedem Startup). NULL = Altbestand ohne nachweisbare Bindung. |
-| **Write-Path** | Jeder Index-Write (`_pg_index_upsert`, `_pg_index_neuaufbau`, SQLite-Fallback, `migrate_index`) führt `workspace_id` aus `objekt.json` mit — der Index bleibt deckungsgleich zur Quelle (Flat-File ist Single Source of Truth). |
-| **Bindungs-Auflösung** | Bindung eines Objekts = `workspace_id` seiner **Baum-Wurzel** (parent-Kette, Zyklus-sicher; §17.2.2-Vererbung). Kinder-Spalten dürfen veraltet sein (Verschieben von Teilbäumen) — aufgelöst wird zur **Leszeit**, nie gespeichert pro abgeleiteter Zeile. |
-| **Lesepfad (abgeleitete Endpoints)** | `WHERE root-Bindung == angefragte workspace_id`, STRIKT. Der Legacy-Fallback der Primär-Lesepfade (`/api/objekte`, `baum`: „Wurzel ohne `workspace_id` = immer sichtbar“) gilt für abgeleitete Endpoints (**Landscape**) ausdrücklich **NICHT** — NULL-Bindung ist dort unsichtbar (AD-v009-17-01: kein mandantenloses Objekt). |
-| **§19.3-Klammer** | Zusätzlich User-Zugriff auf die **Projekt-Wurzel** (viewer genügt zum Sehen; Wurzel ohne `projekt.json` = Altbestand, offen) — identisch zum API-Layer (`_pruefe_zugriff`), gecacht je Wurzel pro Request. |
-| **UI** | Ein Workspace ohne sichtbare Ideen bekommt **gar keinen** 💡-Zweig (kein leerer Pseudo-Knoten); `stats.ideas` zählt nur sichtbare fachliche Objekte. |
-| **Referenz** | `routers/eam.py::_landscape_idee_baum(conn, workspace_id, user)` — Vorlage für künftige Endpoints auf `objekte_index`. |
-
 ### Phase 4: Frontend — Workspace-scoped Projektliste & Switcher
 1. **Routing & State:** Das AI Studio Frontend operiert durchgängig unter der URL-Struktur `/w/{workspace_slug}/studio` (analog zu `/w/{workspace_slug}/settings/members` aus Kapitel 15). Ruft der User `/` auf, leitet der Router automatisch auf `/w/{user.default_workspace_slug}/studio` weiter.
 2. **API-Client-Interceptor (TypeScript):**
@@ -408,3 +394,17 @@ export async function fetchWorkspaceObjektBaum(workspaceId: string): Promise<Obj
    * *Testfall 1 (Isolation):* User A legt in Workspace A `idee-geheim` an. User B (Mitglied in Workspace B) fragt `/workspaces/{ws_B}/objekte/baum` und direkt `/workspaces/{ws_B}/objekte/idee-geheim` sowie `/workspaces/{ws_A}/objekte/idee-geheim` ab → Erwartung: `idee-geheim` ist im Baum unsichtbar, Direktzugriffe enden mit `404` bzw. `403`.
    * *Testfall 2 (Kollaboration per Invite):* User A (Admin in Workspace A) lädt User B als `user` (`member` / `lead_developer`) in Workspace A ein (Kapitel 15). User B wechselt in Workspace A → Erwartung: `idee-geheim` ist sichtbar; User B legt darunter `konzept-1` an (`workspace_id == ws_A`, `owner_user_id == user_B`).
    * *Testfall 3 (EAM-Bridge-Konsistenz):* Synchronisation von `idee-geheim` ins EAM-Inventory → Erwartung: Knoten landet ausschließlich in `julyve_ws_{short(ws_A)}.architecture_nodes` mit `it_owner_id == user_A`.
+
+#### Build-Block (t_262ebf4d, 21.12.2026): `objekte_index.workspace_id` — implementierte Scoping-Regel
+
+Das implementierte System führt den Metadaten-Index REAL als global per Platform-Schema (`aistudio_test` / `aistudio_prod`, Tabelle `objekte_index`) — nicht als `fs_object_index` je Tenant-Schema wie oben skizziert. Die Mandanten-Klammer ist deshalb auf die Tabelle selbst zu legen; folgende Regeln gelten verbindlich für alle künftigen abgeleiteten Endpoints (Build-Blocks):
+
+| Baustein | Regel |
+| --- | --- |
+| **Spalte** | `objekte_index.workspace_id TEXT NULL` (Migration 0026, idempotent `ADD COLUMN IF NOT EXISTS`; `database.init_schema()` heilt bei jedem Startup). NULL = Altbestand ohne nachweisbare Bindung. |
+| **Write-Path** | Jeder Index-Write (`_pg_index_upsert`, `_pg_index_neuaufbau`, SQLite-Fallback, `migrate_index`) führt `workspace_id` aus `objekt.json` mit — der Index bleibt deckungsgleich zur Quelle (Flat-File ist Single Source of Truth). |
+| **Bindungs-Auflösung** | Bindung eines Objekts = `workspace_id` seiner **Baum-Wurzel** (parent-Kette, Zyklus-sicher; §17.2.2-Vererbung). Kinder-Spalten dürfen veraltet sein (Verschieben von Teilbäumen) — aufgelöst wird zur **Leszeit**, nie gespeichert pro abgeleiteter Zeile. |
+| **Lesepfad (abgeleitete Endpoints)** | `WHERE root-Bindung == angefragte workspace_id`, STRIKT. Der Legacy-Fallback der Primär-Lesepfade (`/api/objekte`, `baum`: „Wurzel ohne `workspace_id` = immer sichtbar“) gilt für abgeleitete Endpoints (**Landscape**) ausdrücklich **NICHT** — NULL-Bindung ist dort unsichtbar (AD-v009-17-01: kein mandantenloses Objekt). |
+| **§19.3-Klammer** | Zusätzlich User-Zugriff auf die **Projekt-Wurzel** (viewer genügt zum Sehen; Wurzel ohne `projekt.json` = Altbestand, offen) — identisch zum API-Layer (`_pruefe_zugriff`), gecacht je Wurzel pro Request. |
+| **UI** | Ein Workspace ohne sichtbare Ideen bekommt **gar keinen** 💡-Zweig (kein leerer Pseudo-Knoten); `stats.ideas` zählt nur sichtbare fachliche Objekte. |
+| **Referenz** | `routers/eam.py::_landscape_idee_baum(conn, workspace_id, user)` — Vorlage für künftige Endpoints auf `objekte_index`. |
