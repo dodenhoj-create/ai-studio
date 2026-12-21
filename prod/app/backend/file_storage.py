@@ -40,13 +40,16 @@ MAX_UPLOAD_BYTES = 250 * 1024 * 1024
 # Max ZIP-Entpackung (1 GB unkomprimiert, Zip-Bomb-Schutz)
 MAX_ZIP_UNCOMPRESSED = 1024 * 1024 * 1024
 
-# Erlaubte Endungen (Konzept §5 + bestehend)
+# Erlaubte Endungen (Konzept §5 + bestehend + t_7b194f1e: .svg/.html)
+# .svg: Signavio-Baum enthaelt Diagramm-SVGs neben den BPMN-JSONs (266 von
+#       549 Signavio-Dateien). .html: 1 Export-Deckblatt im Shared-Baum.
 ERLAUBTE_ENDUNGEN = {
     ".nsp", ".nsm", ".nsa", ".nsd", ".nsl", ".nsh",  # Natural
     ".accdb", ".mdb",  # MS Access
     ".zip", ".tar", ".tar.gz", ".tgz", ".gz",  # Archive
     ".py", ".js", ".ts", ".nat", ".bas", ".java", ".cs",  # Code
     ".json", ".xml", ".csv", ".txt", ".md",  # Daten
+    ".svg", ".html",  # Diagramme/Exporte (t_7b194f1e, Signavio-Baum)
     ".pdf", ".docx", ".doc",  # Spec
     ".sql",  # SQL
     ".png", ".jpg", ".jpeg", ".webp",  # Bilder
@@ -91,6 +94,7 @@ def _detect_type(filename: str) -> str:
         ".py": "source_code", ".js": "source_code", ".ts": "source_code",
         ".nat": "source_code", ".bas": "source_code",
         ".json": "data", ".xml": "data", ".csv": "data",
+        ".svg": "diagramm", ".html": "dokument",  # t_7b194f1e (Signavio-Baum)
         ".pdf": "specification", ".docx": "specification",
         ".sql": "sql", ".md": "specification", ".txt": "specification",
     }
@@ -250,6 +254,38 @@ async def list_files(
         }
         for r in rows
     ]
+
+
+async def get_file_meta(
+    workspace_id: str,
+    workspace_schema: str,
+    file_id: str,
+) -> dict | None:
+    """Objekt-Bezug einer Datei (Konzept 14a §12, t_7b194f1e).
+
+    Liefert {objekt_id, filename} oder None. Dient den Endpoints
+    als Basis für die §19.3-/EAM-Existenz-Zugriffsprüfung.
+    """
+    from . import database
+
+    pool = await database.get_pool()
+    if pool is None:
+        return None
+
+    await pool.execute(
+        f"SET LOCAL app.current_workspace_id = '{workspace_id}'")
+    await pool.execute(
+        f"SET LOCAL search_path TO {workspace_schema}, public")
+
+    row = await pool.fetchrow(
+        f"""SELECT objekt_id, filename
+            FROM {workspace_schema}.file_storage
+            WHERE id = $1 AND workspace_id = $2""",
+        str(file_id), str(workspace_id),
+    )
+    if row is None:
+        return None
+    return {"objekt_id": row["objekt_id"], "filename": row["filename"]}
 
 
 async def download_file(

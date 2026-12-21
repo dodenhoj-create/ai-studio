@@ -75,7 +75,7 @@ const DATEI_UPLOAD_ENDUNGEN = [
   '.py', '.js', '.ts', '.bas', '.java', '.cs', '.go', '.rb',
   '.exe', '.dll', '.asar', '.so', '.dylib', '.har',
   // Sekundär
-  '.sql', '.csv', '.txt', '.json', '.md', '.xml',
+  '.sql', '.csv', '.txt', '.json', '.md', '.xml', '.svg', '.html',
   '.xlsm', '.xlsx', '.xls', '.docx', '.doc', '.pdf',
   '.png', '.jpg', '.jpeg', '.webp',
 ]
@@ -317,7 +317,12 @@ export default function DetailPanel({ objekt, aktualisiert, onAddChild, onTempla
     else setDateien([])
   }, [objekt?.id, ladeDateien, objekt])
 
-  /** Ausgewählte Dateien hochladen (sequenziell, danach Liste frisch). */
+  /** Ausgewählte Dateien hochladen (sequenziell, danach Liste frisch).
+   *  Archive (.zip/.tar/.gz/.tgz) gehen an upload-zip (Backend entpackt),
+   *  alles andere an /upload (Konzept 14a §2.2 „📦 ZIP entpacken"). */
+  const ARCHIV_ENDUNGEN = ['.zip', '.tar', '.gz', '.tgz']
+  const dateiIstArchiv = (f: File) =>
+    ARCHIV_ENDUNGEN.some(e => f.name.toLowerCase().endsWith(e))
   const dateienHochladen = async (auswahl: FileList | null) => {
     const liste = Array.from(auswahl ?? [])
     if (!objekt || liste.length === 0) return
@@ -326,7 +331,11 @@ export default function DetailPanel({ objekt, aktualisiert, onAddChild, onTempla
       let fehler = 0
       for (const f of liste) {
         try {
-          await api.fileUpload(f, objekt.id, dateiWsId(), undefined, sofortAnalyse)
+          if (dateiIstArchiv(f)) {
+            await api.fileUploadZip(f, objekt.id, dateiWsId(), undefined, sofortAnalyse)
+          } else {
+            await api.fileUpload(f, objekt.id, dateiWsId(), undefined, sofortAnalyse)
+          }
         } catch { fehler++ }
       }
       if (fehler > 0) {

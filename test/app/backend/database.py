@@ -623,6 +623,17 @@ async def init_enterprise_meta() -> None:
         except Exception as e:  # noqa: BLE001 — wie 0024/0025
             logger.warning("Public-RLS-Migration 0027 teilweise fehlgeschlagen: "
                            "%s — Public-Workspace-Policies ggf. nicht verschärft.", e)
+    # t_7b194f1e (Konzept 14a §12): Migration 0028 — file_storage.objekt_id
+    # UUID → TEXT pro Workspace-Schema (KI-Objekt-String-IDs im File-Upload).
+    # Idempotent, best-effort (analog 0025; NACH 0025, damit der FK-Add in
+    # 0025 immer noch auf eine UUID-Spalte trifft).
+    _FILE_STORAGE_TEXT_SQL = _SQL_DIR / "0028_file_storage_objekt_id_text.sql"
+    if _FILE_STORAGE_TEXT_SQL.is_file():
+        try:
+            await pool.execute(_FILE_STORAGE_TEXT_SQL.read_text(encoding="utf-8"))
+        except Exception as e:  # noqa: BLE001 — wie 0024/0025
+            logger.warning("File-Storage-Migration 0028 teilweise fehlgeschlagen: "
+                           "%s — objekt_id ggf. noch UUID.", e)
     _meta_schema_bereit = True
     logger.info("Multi-Tenant Meta-Schema geprueft/erstellt "
                 "(workspaces, memberships, api_keys, RLS FORCE, "

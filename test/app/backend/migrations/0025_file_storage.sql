@@ -57,14 +57,25 @@ BEGIN
             )', schema_name);
 
         -- Foreign Key auf architecture_nodes (composite PK: workspace_id + id)
-        EXECUTE format(
-            'ALTER TABLE %I.file_storage
-             DROP CONSTRAINT IF EXISTS file_storage_objekt_fk;
-             ALTER TABLE %I.file_storage
-             ADD CONSTRAINT file_storage_objekt_fk
-             FOREIGN KEY (workspace_id, objekt_id)
-             REFERENCES %I.architecture_nodes(workspace_id, id)
-             ON DELETE CASCADE', schema_name, schema_name, schema_name);
+        -- NUR solange objekt_id UUID ist: seit Migration 0028 ist die Spalte
+        -- TEXT (KI-Objekt-String-IDs, Konzept 14a §12) — dann bleibt der FK
+        -- gelöscht, die Objekt-Existenz prüft der App-Code (t_7b194f1e).
+        IF EXISTS (
+            SELECT 1 FROM information_schema.columns
+             WHERE table_schema = schema_name
+               AND table_name = 'file_storage'
+               AND column_name = 'objekt_id'
+               AND data_type = 'uuid'
+        ) THEN
+            EXECUTE format(
+                'ALTER TABLE %I.file_storage
+                 DROP CONSTRAINT IF EXISTS file_storage_objekt_fk;
+                 ALTER TABLE %I.file_storage
+                 ADD CONSTRAINT file_storage_objekt_fk
+                 FOREIGN KEY (workspace_id, objekt_id)
+                 REFERENCES %I.architecture_nodes(workspace_id, id)
+                 ON DELETE CASCADE', schema_name, schema_name, schema_name);
+        END IF;
 
         -- Index fuer Lookup pro Objekt
         EXECUTE format(
@@ -80,10 +91,15 @@ BEGIN
         EXECUTE format(
             'ALTER TABLE %I.file_storage ENABLE ROW LEVEL SECURITY', schema_name);
 
-        -- RLS Policy (Tenant-Isolation)
+        -- RLS Policy (Tenant-Isolation). HINWEIS: CREATE OR REPLACE POLICY
+        -- existiert in Postgres nicht — der Fehler liess 0025 bisher bei
+        -- JEDEM Startup mittendrin abbrechen (Fix t_7b194f1e, analog
+        -- Template: DROP IF EXISTS + CREATE).
         EXECUTE format(
-            'CREATE OR REPLACE POLICY tenant_isolation ON %I.file_storage
-             USING (workspace_id = current_setting(''app.current_workspace_id'', true)::uuid)', schema_name);
+            'DROP POLICY IF EXISTS tenant_isolation ON %I.file_storage;
+             CREATE POLICY tenant_isolation ON %I.file_storage
+             USING (workspace_id = current_setting(''app.current_workspace_id'', true)::uuid)',
+            schema_name, schema_name);
 
         RAISE NOTICE 'file_storage erstellt/aktualisiert in Schema %', schema_name;
     END LOOP;

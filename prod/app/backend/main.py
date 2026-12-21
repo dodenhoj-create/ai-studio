@@ -2833,19 +2833,94 @@ def post_import_analyse_kind(wurzel_id: str, kind_id: str):
 # Projektbezogener RE-Upload via DetailPanel-Links-Tab.
 # =============================================================================
 
-def _validate_objekt_id_uuid(objekt_id: str) -> None:
-    """objekt_id als UUID validieren — file_storage.objekt_id ist UUID NOT NULL.
-    Nicht-UUID-IDs (z.B. 'idee-3d86be') geben 400 statt 500 (graceful degradation).
+def _validiere_objekt_id(objekt_id: str) -> str:
+    """objekt_id aus BEIDEN Welten zulassen (Konzept 14a §12, t_7b194f1e).
+
+    - EAM-UUID ('550e8400-...') — wie bisher gültig.
+    - KI-Objekt-String-ID ('idee-cb75c4', 'prozess-b00525') — seit Migration
+      0028 (file_storage.objekt_id TEXT) auch für den File-Upload nutzbar.
+    Alles andere → 400 mit klarer Meldung (graceful, kein 500).
     """
-    import uuid as _uuid
+    oid = str(objekt_id or "").strip()
+    if not oid:
+        raise HTTPException(400, "objekt_id fehlt")
     try:
-        _uuid.UUID(str(objekt_id))
-    except (ValueError, TypeError):
+        uuid.UUID(oid)
+        return oid
+    except (ValueError, TypeError, AttributeError):
+        pass
+    if re.fullmatch(r"[a-z][a-z0-9_]*-[0-9a-f]{6}", oid):
+        return oid
+    raise HTTPException(
+        400,
+        f"objekt_id muss eine EAM-UUID oder eine KI-Objekt-ID im Format "
+        f"'typ-hex6' (z.B. 'idee-cb75c4') sein (erhalten: '{objekt_id}').",
+    )
+
+
+async def _pruefe_file_objekt_zugriff(
+    objekt_id: str,
+    workspace_id: str,
+    schema: str | None,
+    user: dict,
+    min_rolle: str = "viewer",
+) -> None:
+    """Zugriffs-/Existenzprüfung für File-Endpoints (Konzept 14a §12).
+
+    - KI-Objekt-String-ID: §19.3-Zugriff auf die Projekt-Wurzel
+      (Lesen: 'viewer' · Upload/Löschen/Analyse: 'editor') + 404 bei
+      unbekannter ID. Altbestand ohne projekt.json bleibt unbeschränkt
+      (gleiche Regel wie bei den übrigen Objekt-Endpoints).
+    - EAM-UUID: Existenz im Workspace-Schema prüfen (früher DB-FK —
+      seit 0028 objekt_id TEXT → App-Level-Zeile). Der eigentliche
+      Zugriff läuft über die Workspace-Membership wie im übrigen EAM.
+    """
+    try:
+        uuid.UUID(objekt_id)
+        ist_eam = True
+    except (ValueError, TypeError, AttributeError):
+        ist_eam = False
+
+    if not ist_eam:
+        try:
+            _pruefe_zugriff(objekt_id, user.get("id", ""), min_rolle)
+            return
+        except storage.ObjektNichtGefunden:
+            raise HTTPException(404, f"Objekt nicht gefunden: {objekt_id}")
+
+    # EAM-Welt: Existenz der Node im Workspace-Schema (ersetzt den
+    # aufgehobenen FK architecture_nodes(workspace_id, id)).
+    pool = await database.get_pool() if schema else None
+    if pool is None:
+        return  # Dev-Modus ohne DB: keine Objekt-Prüfung (wie bisher)
+    vorhanden = await pool.fetchval(
+        f"SELECT 1 FROM {schema}.architecture_nodes "
+        f"WHERE id = $1::uuid AND workspace_id = $2::uuid",
+        objekt_id, workspace_id,
+    )
+    if not vorhanden:
         raise HTTPException(
-            400,
-            f"objekt_id muss eine gültige UUID sein (erhalten: '{objekt_id}'). "
-            "Kurze IDs wie 'idee-3d86be' werden für File-Storage nicht unterstützt.",
-        )
+            404, f"EAM-Objekt {objekt_id} nicht im Workspace-Schema gefunden")
+
+
+async def _pruefe_file_id_zugriff(
+    workspace_id: str,
+    schema: str,
+    file_id: str,
+    user: dict,
+    min_rolle: str = "viewer",
+) -> dict:
+    """Objekt-Bezug einer Datei ermitteln + Zugriffsprüfung durchführen.
+
+    Übergibt das geladene Objekt-Meta an _pruefe_file_objekt_zugriff
+    (§19.3 für KI-String-IDs, Workspace-Existenz für EAM-UUIDs).
+    """
+    meta = await file_storage.get_file_meta(workspace_id, schema, file_id)
+    if meta is None:
+        raise HTTPException(404, "Datei nicht gefunden")
+    await _pruefe_file_objekt_zugriff(
+        meta["objekt_id"], workspace_id, schema, user, min_rolle=min_rolle)
+    return meta
 
 
 def _ws_id_from_user(user: dict, workspace_id: str | None = None) -> str:
@@ -2871,12 +2946,14 @@ async def post_file_upload(
     current_user: dict = Depends(auth_middleware.get_current_user),
 ):
     """Datei hochladen (Phase A: speichern, nicht analysieren)."""
-    _validate_objekt_id_uuid(objekt_id)
+    objekt_id = _validiere_objekt_id(objekt_id)
     workspace_id = _ws_id_from_user(current_user, workspace_id)
     from . import database as _db
     schema = await _db.workspace_schema_name(workspace_id)
     if not schema:
         raise HTTPException(404, "Workspace nicht gefunden")
+    await _pruefe_file_objekt_zugriff(objekt_id, workspace_id, schema,
+                                      current_user, min_rolle="editor")
 
     content = await file.read()
     try:
@@ -2905,12 +2982,14 @@ async def post_file_upload_zip(
 ):
     """ZIP-Datei entpacken und alle Dateien hochladen (Phase A).
     Bei großen ZIPs: async (HTTP 202)."""
-    _validate_objekt_id_uuid(objekt_id)
+    objekt_id = _validiere_objekt_id(objekt_id)
     workspace_id = _ws_id_from_user(current_user, workspace_id)
     from . import database as _db
     schema = await _db.workspace_schema_name(workspace_id)
     if not schema:
         raise HTTPException(404, "Workspace nicht gefunden")
+    await _pruefe_file_objekt_zugriff(objekt_id, workspace_id, schema,
+                                      current_user, min_rolle="editor")
 
     content = await file.read()
     try:
@@ -2933,13 +3012,15 @@ async def get_file_list(
     workspace_id: str | None = Query(None),
     current_user: dict = Depends(auth_middleware.get_current_user),
 ):
-    """Dateien für ein EAM-Objekt auflisten (für Links-Tab)."""
-    _validate_objekt_id_uuid(objekt_id)
+    """Dateien für ein Objekt auflisten (für Links-Tab: EAM + KI-Baum)."""
+    objekt_id = _validiere_objekt_id(objekt_id)
     workspace_id = _ws_id_from_user(current_user, workspace_id)
     from . import database as _db
     schema = await _db.workspace_schema_name(workspace_id)
     if not schema:
         raise HTTPException(404, "Workspace nicht gefunden")
+    await _pruefe_file_objekt_zugriff(objekt_id, workspace_id, schema,
+                                      current_user, min_rolle="viewer")
 
     files = await file_storage.list_files(workspace_id, schema, objekt_id)
     return {"files": files, "count": len(files)}
@@ -2957,6 +3038,8 @@ async def get_file_download(
     schema = await _db.workspace_schema_name(workspace_id)
     if not schema:
         raise HTTPException(404, "Workspace nicht gefunden")
+    await _pruefe_file_id_zugriff(workspace_id, schema, file_id,
+                                  current_user, min_rolle="viewer")
 
     result = await file_storage.download_file(workspace_id, schema, file_id)
     if result is None:
@@ -2982,6 +3065,8 @@ async def get_file_view(
     schema = await _db.workspace_schema_name(workspace_id)
     if not schema:
         raise HTTPException(404, "Workspace nicht gefunden")
+    await _pruefe_file_id_zugriff(workspace_id, schema, file_id,
+                                  current_user, min_rolle="viewer")
 
     result = await file_storage.view_file(workspace_id, schema, file_id)
     if result is None:
@@ -3003,6 +3088,8 @@ async def delete_file_endpoint(
     schema = await _db.workspace_schema_name(workspace_id)
     if not schema:
         raise HTTPException(404, "Workspace nicht gefunden")
+    await _pruefe_file_id_zugriff(workspace_id, schema, file_id,
+                                  current_user, min_rolle="editor")
 
     success = await file_storage.delete_file(workspace_id, schema, file_id)
     if not success:
@@ -3022,6 +3109,8 @@ async def post_file_analyse(
     schema = await _db.workspace_schema_name(workspace_id)
     if not schema:
         raise HTTPException(404, "Workspace nicht gefunden")
+    await _pruefe_file_id_zugriff(workspace_id, schema, file_id,
+                                  current_user, min_rolle="editor")
 
     success = await file_storage.trigger_analyse(workspace_id, schema, file_id)
     if not success:
@@ -3040,13 +3129,15 @@ async def post_file_analyse_batch(
     if not objekt_id:
         raise HTTPException(422, "objekt_id fehlt")
 
-    _validate_objekt_id_uuid(objekt_id)
+    objekt_id = _validiere_objekt_id(objekt_id)
 
     workspace_id = _ws_id_from_user(current_user, workspace_id)
     from . import database as _db
     schema = await _db.workspace_schema_name(workspace_id)
     if not schema:
         raise HTTPException(404, "Workspace nicht gefunden")
+    await _pruefe_file_objekt_zugriff(objekt_id, workspace_id, schema,
+                                      current_user, min_rolle="editor")
 
     file_types = anfrage.get("file_types")
     result = await file_storage.trigger_batch_analyse(
@@ -3066,6 +3157,8 @@ async def post_file_cancel(
     schema = await _db.workspace_schema_name(workspace_id)
     if not schema:
         raise HTTPException(404, "Workspace nicht gefunden")
+    await _pruefe_file_id_zugriff(workspace_id, schema, file_id,
+                                  current_user, min_rolle="editor")
 
     success = await file_storage.cancel_analyse(workspace_id, schema, file_id)
     if not success:

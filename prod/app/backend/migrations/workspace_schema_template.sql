@@ -658,7 +658,7 @@ FOR EACH ROW EXECUTE FUNCTION {SCHEMA}.trg_fn_eam_audit_business_events();
 CREATE TABLE IF NOT EXISTS {SCHEMA}.file_storage (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     workspace_id     UUID NOT NULL,
-    objekt_id        UUID NOT NULL,
+    objekt_id        TEXT NOT NULL,
     storage_key       TEXT NOT NULL,
     virtual_path      TEXT NOT NULL DEFAULT 'input/',
     filename          VARCHAR(255) NOT NULL,
@@ -675,13 +675,9 @@ CREATE TABLE IF NOT EXISTS {SCHEMA}.file_storage (
     UNIQUE(workspace_id, objekt_id, virtual_path, filename)
 );
 
-ALTER TABLE {SCHEMA}.file_storage
-    DROP CONSTRAINT IF EXISTS file_storage_objekt_fk;
-ALTER TABLE {SCHEMA}.file_storage
-    ADD CONSTRAINT file_storage_objekt_fk
-    FOREIGN KEY (workspace_id, objekt_id)
-    REFERENCES {SCHEMA}.architecture_nodes(workspace_id, id)
-    ON DELETE CASCADE;
+-- Objekt-Existenz prueft der App-Code (main.py _pruefe_file_objekt_zugriff,
+-- Konzept 14a §12): EAM-UUIDs via architecture_nodes-Lookup, KI-String-IDs
+-- via §19.3. Kein FK mehr — file_storage.objekt_id ist TEXT (Migration 0028).
 
 CREATE INDEX IF NOT EXISTS file_storage_objekt_idx
     ON {SCHEMA}.file_storage (objekt_id);
