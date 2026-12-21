@@ -205,6 +205,22 @@ def main():
                 f"{BASE}/api/auth/workspaces/{WS}/members/{u['user_id']}",
                 headers=owner_h, timeout=30)
 
+    # ---- 14) Cleanup: User-Bs Wegwerf-Workspace entfernen (t_39aa1479) ----
+    # User-B wird pro Lauf mit neuem Zeitstempel registriert; jede
+    # Registrierung legt einen "Mein Workspace" + eigenes PG-Schema an.
+    # Best-effort — Fehler brechen das Testergebnis nicht.
+    try:
+        me_b = requests.get(f"{BASE}/api/auth/me", headers=b_h, timeout=30).json()
+        for w in (me_b.get("user") or {}).get("workspaces") or []:
+            if w.get("role") == "admin" and w.get("tier") != "public":
+                rd = requests.delete(
+                    f"{BASE}/api/workspaces/{w['workspace_id']}",
+                    headers=b_h, timeout=30)
+                print(f"Cleanup: Workspace {w['workspace_id']} von {email_b} "
+                      f"gelöscht ({rd.status_code})")
+    except Exception as e:  # noqa: BLE001
+        print(f"Cleanup User-B fehlgeschlagen: {e}")
+
     print()
     print(f"==== {len(Fails)} FAILS ====" if Fails else "==== ALLE PASS ====")
     for f in Fails:

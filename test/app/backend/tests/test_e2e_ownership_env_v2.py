@@ -69,12 +69,14 @@ def main():
     # Let's check: the node_ownership_assignments table has owner_user_id as UUID FK.
     # We'll create 4 dummy users in the DB first via the API register endpoint.
     owner_uuids = []
+    owner_emails = []
     for i in range(4):
         owner_email = f"e2e_owner_{i+1}_{uuid_mod.uuid4().hex[:6]}@test.local"
         r = requests.post(f"{BASE}/api/auth/register",
                           json={"name": f"E2E Owner {i+1}", "email": owner_email, "password": pw})
         if r.status_code == 201:
             owner_uuids.append(r.json()["user"]["id"])
+            owner_emails.append(owner_email)
             print(f"  Created owner user {i+1}: {r.json()['user']['id']}")
         else:
             print(f"  Failed to create owner user {i+1}: {r.status_code} {r.text[:200]}")
@@ -387,6 +389,30 @@ def main():
     else:
         record("Facets: Layer 0 + RunEnvironment present", "FAIL",
                f"GET /api/eam/facets failed: {r.status_code}")
+
+    # ----------------------------------------------------------------
+    # 7. Cleanup: Wegwerf-Workspaces der Ad-hoc-Owner-User entfernen
+    #    (t_39aa1479 — jede Registrierung legt einen "Mein Workspace" +
+    #    eigenes PG-Schema an; ohne Teardown häufen die sich in der
+    #    Test-DB an). Best-effort: Fehler brechen das Ergebnis nicht.
+    # ----------------------------------------------------------------
+    for owner_email in owner_emails:
+        try:
+            rl = requests.post(f"{BASE}/api/auth/login",
+                               json={"email": owner_email, "password": pw}, timeout=30)
+            if rl.status_code != 200:
+                continue
+            oh = {"Authorization": f"Bearer {rl.json()['token']}"}
+            me = requests.get(f"{BASE}/api/auth/me", headers=oh, timeout=30).json()
+            for w in (me.get("user") or {}).get("workspaces") or []:
+                if w.get("role") == "admin" and w.get("tier") != "public":
+                    rd = requests.delete(
+                        f"{BASE}/api/workspaces/{w['workspace_id']}",
+                        headers=oh, timeout=30)
+                    print(f"  Cleanup: Workspace {w['workspace_id']} von "
+                          f"{owner_email} gelöscht ({rd.status_code})")
+        except Exception as e:  # noqa: BLE001 — Cleanup darf den Lauf nicht brechen
+            print(f"  Cleanup {owner_email} fehlgeschlagen: {e}")
 
     print_results()
 
