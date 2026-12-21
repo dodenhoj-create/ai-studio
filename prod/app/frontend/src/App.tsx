@@ -18,6 +18,7 @@ import DetailPanel from './DetailPanel'
 import BaumBaum from './BaumBaum'
 import LandscapeExplorer from './LandscapeExplorer'
 import ProjectDashboard from './ProjectDashboard'
+import AiStudioBaum from './AiStudioBaum'
 import TopNav, { type TopNavItem } from './TopNav'
 import ImportDialog from './ImportDialog'
 import KindObjektDialog from './KindObjektDialog'
@@ -1239,6 +1240,10 @@ export default function App() {
   const [auswahl, setAuswahl] = useState<Objekt | null>(null)
   const [fehler, setFehler] = useState('')
   const [kindDialogParent, setKindDialogParent] = useState<string | null>(null)
+  // v010 §2.6: Ansichts-Modus des AI-Studio-Projekt-Einstiegs
+  // ('liste' = ProjectDashboard-Kacheln, 'baum' = AiStudioBaum-Explorer).
+  const [studioAnsicht, setStudioAnsicht] = useState<'liste' | 'baum'>(() =>
+    window.localStorage.getItem('ai-studio-view-mode') === 'baum' ? 'baum' : 'liste')
   // Template-Dialog (§17.5): gesetzt = Dialog offen für dieses Ziel-Objekt.
   const [templateDialogZiel, setTemplateDialogZiel] = useState<string | null>(null)
   const isMobile = useIsMobile()
@@ -2532,6 +2537,22 @@ export default function App() {
           <span style={{ fontSize: 12, color: '#6b7280' }}>
             Wähle ein Projekt oder importiere Code
           </span>
+          {/* v010 §2.6: Toggle Liste ↔ Baum (Arbeits-Sicht). */}
+          <button
+            type="button"
+            data-testid="ai-studio-view-toggle"
+            onClick={() => {
+              const neu = studioAnsicht === 'liste' ? 'baum' : 'liste'
+              setStudioAnsicht(neu)
+              window.localStorage.setItem('ai-studio-view-mode', neu)
+            }}
+            title={studioAnsicht === 'liste' ? 'Zur Baumansicht wechseln' : 'Zur Listenansicht wechseln'}
+            style={{
+              background: '#2a3b52', color: '#e8eaed', border: '1px solid #3d5175',
+              borderRadius: 6, padding: '7px 14px', fontSize: 12.5, cursor: 'pointer',
+              fontFamily: 'system-ui, sans-serif', whiteSpace: 'nowrap',
+            }}
+          >{studioAnsicht === 'liste' ? '🌳 Baum' : '☰ Liste'}</button>
           {/* Import (§18.9.1): Reverse Engineering aus bestehendem Code */}
           <button
             onClick={() => setImportDialog(true)}
@@ -2549,13 +2570,21 @@ export default function App() {
           <div style={{ padding: 40, textAlign: 'center', color: '#6b7280' }}>
             Lade Projekte…
           </div>
-        ) : (
+        ) : studioAnsicht === 'liste' ? (
           <ProjectDashboard
             projekte={baum.wurzeln}
             oeffnen={id => void projektOeffnen(id)}
             erstellt={o => void projektErstellt(o)}
             user={user}
             onGeloescht={() => void laden()}
+          />
+        ) : (
+          <AiStudioBaum
+            projekte={baum.wurzeln}
+            oeffnen={id => void projektOeffnen(id)}
+            user={user}
+            onGeloescht={() => void laden()}
+            mobile={isMobile}
           />
         )}
         {importDialog && (
