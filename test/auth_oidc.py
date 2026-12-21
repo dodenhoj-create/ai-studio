@@ -16,7 +16,7 @@ Sicherheitsmechanik (Konzept 16.5.1/16.8):
 - Fix 4 (DoS-/Socket-Schutz): EIN globaler httpx.AsyncClient (Lifespan),
   JWKS-Refresh mit globalem Cooldown (max. 1Versuch/min bei unbekanntem kid,
   Timer wird vor dem Call gesetzt).
-- Back-Channel-Logout (RFC 8959): Index idm_sid_index:{sid} -> Session-IDs;
+- Back-Channel-Logout (RFC 8959): Index studio_sid_index:{sid} -> Session-IDs;
   der Endpunkt /api/auth/backchannel-logout terminiert alle Sessions einer
   IDM-Master-Session.
 """
@@ -243,7 +243,7 @@ async def _loesche_session(session_id: str) -> None:
         sess = await redis_client.hgetall(f"studio_sess:{session_id}")
         idm_sid = sess.get("idm_sid", "")
         if idm_sid:
-            await redis_client.srem(f"idm_sid_index:{idm_sid}", session_id)
+            await redis_client.srem(f"studio_sid_index:{idm_sid}", session_id)
         await redis_client.delete(f"studio_sess:{session_id}")
     except Exception as error:  # noqa: BLE001
         logger.warning("OIDC-Session-Delete fehlgeschlagen: %s", error)
@@ -529,8 +529,8 @@ async def oidc_callback(request: Request, code: str | None = None,
 
     # Back-Channel-Logout-Index: IDM-Master-Session -> Studio-Sessions.
     if idm_sid:
-        await redis_client.sadd(f"idm_sid_index:{idm_sid}", studio_session_id)
-        await redis_client.expire(f"idm_sid_index:{idm_sid}", SESSION_TTL)
+        await redis_client.sadd(f"studio_sid_index:{idm_sid}", studio_session_id)
+        await redis_client.expire(f"studio_sid_index:{idm_sid}", SESSION_TTL)
 
     # Zielseite (Konzept Kapitel 02 v008): /w/{workspace_id}/chat.
     target = return_to if return_to else f"/w/{await _primares_workspace(user)}/chat"
@@ -628,13 +628,13 @@ async def backchannel_logout(request: Request):
     if redis_client is None or not sid:
         return {"ok": True, "terminated": 0}
     try:
-        session_ids = await redis_client.smembers(f"idm_sid_index:{sid}")
+        session_ids = await redis_client.smembers(f"studio_sid_index:{sid}")
         terminated = 0
         pipeline = redis_client.pipeline()
         for session_id in session_ids:
             pipeline.delete(f"studio_sess:{session_id}")
             terminated += 1
-        pipeline.delete(f"idm_sid_index:{sid}")
+        pipeline.delete(f"studio_sid_index:{sid}")
         await pipeline.execute()
         logger.info("Back-Channel-Logout: sid=%s -> %s Studio-Sessions geloescht",
                     sid, terminated)

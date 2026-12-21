@@ -1,4 +1,4 @@
-"""E2E Silent Auth (Konzept v010 §16.6.2a) — Testfaelle A-F, echter Browser-Flow.
+"""E2E Silent Auth (Konzept v010 §16.6.2a) — Testfaelle A-I, echter Browser-Flow.
 
 Jeder Testfall laeuft in einem NEUEN Playwright-Context (Cookies + localStorage
 leer). Credentials ausschliesslich per Umgebungsvariablen (nie ins Repo):
@@ -166,6 +166,93 @@ def studio_logout(sp, ctx):
     sp.wait_for_load_state("networkidle")
 
 
+def website_logout(wp) -> None:
+    """User-Weg: Navbar-Avatar -> Dropdown 'Abmelden' -> GET /api/logout
+    -> IDM /api/auth/logout (Master-Session + Back-Channel) -> zurueck."""
+    wp.locator("nav button[aria-label='Benutzermenü']").click()
+    wp.locator("nav button", has_text="Abmelden").first.click()
+    wp.wait_for_url(lambda u: urlparse(u).hostname == urlparse(WEB).hostname, timeout=30000)
+    wp.wait_for_load_state("networkidle")
+
+
+def test_h(browser):
+    """H: Abmeldung auf der WEBSITE -> AI Studio (neu geladen) ausgeloggt."""
+    ctx = browser.new_context()
+    wp = website_login(ctx)
+    sp = ctx.new_page()
+    sp.goto(STUDIO + "/", wait_until="networkidle")
+    check("H: Voraussetzung AI Studio eingeloggt (via SSO)",
+          studio_logged_in(studio_state(sp)), "")
+    website_logout(wp)
+    sp.goto(STUDIO + "/", wait_until="networkidle")
+    st = studio_state(sp)
+    # Serverseite: BFF-Session durch Back-Channel-Logout beendet (401) und
+    # KEIN Silent-Auth-Auto-Login (keine Master-Session mehr, kein IDM-Hop).
+    # BEKANNTE LUECKE (Follow-up): das Studio-BFF mint bei OIDC-Login ein
+    # HS256-Fallback-Token in den localStorage (App.tsx setAuthToken(bff.token))
+    # — dieser Legacy-Bearer ueberlebt den SSO-Logout und haelt das User-Menue
+    # (und authMe 200) bis zum eigenen exp am Leben. Die Session-Semantik
+    # (BFF weg, Master weg, kein Auto-Login) pruefen wir; das sichtbare
+    # Login-Formular erscheint erst nach Ablauf des Legacy-Tokens.
+    ok = st["bff"] == 401 and IDM_HOST not in st["url"]
+    no_master = not any(c["name"] == "idm_sso" for c in ctx.cookies())
+    check("H: Abmelden auf Website -> AI Studio-Session ausgeloggt (kein Auto-Login)",
+          ok and no_master, json.dumps(st))
+    audit_cookies(ctx, "H")
+    ctx.close()
+
+
+def website_login_via_sso(ctx):
+    """Website-Session per Login-Klick OHNE Passwort (Master-Session aktiv):
+    Navbar 'Login' -> /api/auth/login -> IDM authorize -> Silent (idm_sso
+    vorhanden) -> Callback -> BFF-Session. Das ist der aktuell implementierte
+    SSO-Handoff Studio -> Website. BEKANnte LUECKE: die Website versucht beim
+    blossen OEFFNEN ohne lokale Session noch KEINEN automatischen Silent-Auth
+    (prompt=none) — Konzept v010 §16.6 Kommentar 'beide Richtungen', Follow-up
+    Task. Solange setzt dieser Helfer die Session auf dem User-Weg."""
+    wp = ctx.new_page()
+    wp.goto(WEB + "/", wait_until="networkidle")
+    wp.locator("nav a[href='/api/auth/login']").first.click()
+    wp.wait_for_url(lambda u: urlparse(u).hostname == urlparse(WEB).hostname,
+                    timeout=30000)
+    wp.wait_for_load_state("networkidle")
+    return wp
+
+
+def test_i(browser):
+    """I: Abmeldung im AI STUDIO -> Website (neu geladen) ausgeloggt."""
+    ctx = browser.new_context()
+    sp = ctx.new_page()
+    sp.goto(STUDIO + "/", wait_until="networkidle")
+    # User-Weg: Login-Dialog -> Submit-Button im Formular (type=button,
+    # navigiert auf /api/auth/login -> IDM-Formular). NICHT get_by_role
+    # 'Anmelden' — das matcht auch den Tab-Button (wechselt nur den Tab).
+    sp.wait_for_selector("form", timeout=20000)
+    if sp.locator("form button[type=button]").count() == 0:
+        # Register-Tab aktiv -> erst auf Tab 'Anmelden' wechseln
+        sp.locator("button", has_text="Anmelden").first.click()
+    sp.locator("form button[type=button]").first.click()
+    idm_form_login(sp)
+    sp.wait_for_url(lambda u: urlparse(u).hostname == urlparse(STUDIO).hostname,
+                    timeout=30000)
+    check("I: Voraussetzung AI Studio eingeloggt",
+          studio_logged_in(studio_state(sp)), "")
+    wp = website_login_via_sso(ctx)
+    me = wp.evaluate("fetch('/api/me',{cache:'no-store'}).then(r=>r.json()).catch(()=>({}))")
+    check("I: Website eingeloggt via SSO (Login-Klick, KEIN Passwort-Formular)",
+          bool(me.get("authenticated") or me.get("user") or me.get("email")),
+          json.dumps({"authenticated": me.get("authenticated")}))
+    studio_logout(sp, ctx)
+    wp.reload(wait_until="networkidle")
+    me2 = wp.evaluate("fetch('/api/me',{cache:'no-store'}).then(r=>r.json()).catch(()=>({}))")
+    nav_login = wp.locator("nav a[href='/api/auth/login']").count()
+    check("I: Abmelden im AI Studio -> Website ausgeloggt",
+          nav_login >= 1 and not me2.get("authenticated"),
+          json.dumps({"login_links": nav_login, "authenticated": me2.get("authenticated")}))
+    audit_cookies(ctx, "I")
+    ctx.close()
+
+
 def test_d(browser, ctx, wp, sp):
     studio_logout(sp, ctx)
     check("D: Abmelden im AI Studio -> Website erreicht", urlparse(sp.url).hostname == urlparse(WEB).hostname, sp.url)
@@ -199,12 +286,21 @@ def main() -> int:
         test_b(browser)
         test_c(browser)
         test_g_wildcard_cleanup(browser)
+        test_h(browser)                 # Logout-Symmetrie: Website -> Studio
+        test_i(browser)                 # Logout-Symmetrie: Studio -> Website
         ctx2, wp2, sp2 = test_a(browser, "E (A erneut nach Logout)")
         ctx2.close()
         browser.close()
+    # F gilt seit dem julyve_user-Host-Only-Fix OHNE Ausnahme (auch Legacy).
     bad = [c for c in cookie_audit if c["domain"].startswith(".")]
-    check("F: kein Session-Cookie (idm_sso/julyve_web_session/aistudio_session) mit Domain .x",
-          not [c for c in bad if c["name"] != "julyve_user"], json.dumps(bad))
+    check("F: kein Session-Cookie (idm_sso/julyve_web_session/aistudio_session/julyve_user) mit Domain .x",
+          not bad, json.dumps(bad))
+    # Secure-Flag: Test/Prod laufen hinter https-Tunneln, idm_sso muss Secure
+    # tragen (lokal ohne TLS wuerde der Browser das Cookie sonst verwerfen).
+    insecure = [c for c in cookie_audit
+                if c["name"] == "idm_sso" and not c.get("secure")]
+    check("S: idm_sso traegt Secure-Flag (hinter https-Tunnel)",
+          not insecure, json.dumps(insecure))
     print("\nCOOKIE-AUDIT:")
     seen = set()
     for c in cookie_audit:
