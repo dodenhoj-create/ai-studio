@@ -53,11 +53,11 @@ async def _import_rows(objs: list[dict]) -> int:
             await con.executemany(
                 "INSERT INTO objekte_index "
                 "(id, type, title, status, parent, beschreibung, data_json, "
-                "modified) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
+                "modified, workspace_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
                 [(o["id"], o["type"], o["title"], o["status"], o.get("parent"),
                   o.get("beschreibung"),
                   json.dumps(o.get("data") or {}, ensure_ascii=False),
-                  o.get("modified")) for o in objs])
+                  o.get("modified"), o.get("workspace_id")) for o in objs])
     finally:
         await con.close()
     return len(objs)

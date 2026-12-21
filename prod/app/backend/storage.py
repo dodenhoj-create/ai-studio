@@ -132,35 +132,43 @@ def _sqlite_index_upsert(obj: dict) -> None:
                 parent TEXT,
                 beschreibung TEXT,
                 data_json TEXT,
-                modified TEXT
+                modified TEXT,
+                workspace_id TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_objekte_parent ON objekte(parent);
+            CREATE INDEX IF NOT EXISTS idx_objekte_workspace
+                ON objekte(workspace_id);
         """)
         con.execute(
-            "INSERT OR REPLACE INTO objekte VALUES (?,?,?,?,?,?,?,?)",
+            "INSERT OR REPLACE INTO objekte VALUES (?,?,?,?,?,?,?,?,?)",
             (obj["id"], obj["type"], obj["title"], obj["status"],
              obj.get("parent"), obj.get("beschreibung"),
              json.dumps(obj.get("data") or {}, ensure_ascii=False),
-             obj.get("modified")))
+             obj.get("modified"), obj.get("workspace_id")))
         con.commit()
     finally:
         con.close()
 
 
 async def _pg_index_upsert(obj: dict) -> None:
-    """Objekt per UPSERT in die PostgreSQL-Tabelle `objekte_index` schreiben."""
+    """Objekt per UPSERT in die PostgreSQL-Tabelle `objekte_index` schreiben.
+
+    `workspace_id` (t_262ebf4d) wird mitgeschrieben — Basis für die
+    Workspace-Filterung abgeleiteter Lesepfade (Landscape-Ideen-Baum)."""
     con = await _pg_verbindung()
     try:
         await con.execute(
             "INSERT INTO objekte_index "
-            "(id, type, title, status, parent, beschreibung, data_json, modified) "
-            "VALUES ($1,$2,$3,$4,$5,$6,$7,$8) "
+            "(id, type, title, status, parent, beschreibung, data_json, "
+            "modified, workspace_id) "
+            "VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) "
             "ON CONFLICT (id) DO UPDATE SET type=$2, title=$3, status=$4, "
-            "parent=$5, beschreibung=$6, data_json=$7, modified=$8",
+            "parent=$5, beschreibung=$6, data_json=$7, modified=$8, "
+            "workspace_id=$9",
             obj["id"], obj["type"], obj["title"], obj["status"],
             obj.get("parent"), obj.get("beschreibung"),
             json.dumps(obj.get("data") or {}, ensure_ascii=False),
-            obj.get("modified"))
+            obj.get("modified"), obj.get("workspace_id"))
     finally:
         await con.close()
 
@@ -244,11 +252,11 @@ async def _pg_index_neuaufbau(liste: list[dict]) -> int:
             await con.executemany(
                 "INSERT INTO objekte_index "
                 "(id, type, title, status, parent, beschreibung, data_json, "
-                "modified) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
+                "modified, workspace_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
                 [(o["id"], o["type"], o["title"], o["status"], o.get("parent"),
                   o.get("beschreibung"),
                   json.dumps(o.get("data") or {}, ensure_ascii=False),
-                  o.get("modified")) for o in liste])
+                  o.get("modified"), o.get("workspace_id")) for o in liste])
     finally:
         await con.close()
     return len(liste)

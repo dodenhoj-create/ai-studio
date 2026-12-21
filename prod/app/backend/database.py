@@ -240,12 +240,25 @@ async def init_schema() -> None:
                 parent TEXT,
                 beschreibung TEXT,
                 data_json TEXT,
-                modified TEXT
+                modified TEXT,
+                workspace_id TEXT
             )
         """)
         await con.execute(
             f"CREATE INDEX IF NOT EXISTS idx_objekte_parent "
             f"ON {_t_objekte}(parent)")
+        # Multi-Tenant-Isolation (t_262ebf4d, Konzept §17): workspace_id je
+        # Index-Zeile. ADD COLUMN IF NOT EXISTS heilt Bestands-DBs idempotent
+        # beim Startup (Migration 0026), CREATE TABLE deckt Neu-Installationen.
+        # Der Legacy-Fallback der Lesepfade (workspace_id IS NULL = immer
+        # sichtbar) gilt NICHT mehr für abgeleitete Endpoints (Landscape):
+        # dort filtert die Wurzel-Bindung strikt (routers/eam.py).
+        await con.execute(
+            f"ALTER TABLE {_t_objekte} "
+            f"ADD COLUMN IF NOT EXISTS workspace_id TEXT")
+        await con.execute(
+            f"CREATE INDEX IF NOT EXISTS idx_objekte_workspace "
+            f"ON {_t_objekte}(workspace_id)")
         # Phase 6: Objekt-Snapshots (Undo vor überschreibender Aktion).
         # data_vorher = komplettes objekt.json als JSON-String.
         _t_snaps = f'"{PG_SCHEMA}".snapshots' if PG_SCHEMA else "snapshots"

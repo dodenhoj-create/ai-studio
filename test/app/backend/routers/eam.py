@@ -4018,12 +4018,26 @@ LANDSCAPE_TECHNISCHE_TYPEN = frozenset({
 
 async def _landscape_idee_baum(
     conn: asyncpg.Connection,
+    workspace_id: str,
+    user: dict,
 ) -> tuple[list[dict], int]:
     """KI-Entwicklungsobjekte (objekte_index) als Parent/Child-Baum.
 
     Qualifizierter Tabellen-Name (database.PG_SCHEMA, wie database.py
     _t_objekte), da der search_path innerhalb der _eam_conn auf das
     Workspace-Schema zeigt. Fehlt die Tabelle (Index nie gebaut) → leere Liste.
+
+    Multi-Tenant-Isolation (t_262ebf4d, Konzept §17 / AD-v009-17-01):
+    Der Ideen-Baum ist STRENG auf die angefragte `workspace_id` gefiltert.
+    Bindung eines Objekts = workspace_id seiner BAUM-WURZEL (Vererbung über
+    die parent-Kette, Konzept §17.2.2 — die je-Zeile geführte workspace_id-
+    Spalte von Kindern kann veraltet sein, die Wurzel ist maßgeblich).
+    Objekte mit Wurzel OHNE workspace_id (echter Altbestand) und Objekte
+    fremder Workspaces werden NICHT gezeigt — der Legacy-Fallback der
+    Lesepfade ("ohne workspace_id = immer sichtbar") gilt hier ausdrücklich
+    NICHT. Zusätzlich prüft §19.3 den User-Zugriff auf die Projekt-Wurzel
+    (analog /api/objekte): ein Workspace-Mitglied ohne Projekt-Zugriff sieht
+    den Teilbaum nicht.
 
     Technische Typen (LANDSCAPE_TECHNISCHE_TYPEN) werden ausgeblendet: ein
     Kind dessen direkter Parent gefiltert wurde, hängt sich an den nächsten
@@ -4035,20 +4049,68 @@ async def _landscape_idee_baum(
     tabelle = f'"{schema}".objekte_index' if schema else "objekte_index"
     try:
         rows = await conn.fetch(
-            f"SELECT id, type, title, status, parent FROM {tabelle}")
-    except asyncpg.exceptions.UndefinedTableError:
+            f"SELECT id, type, title, status, parent, workspace_id "
+            f"FROM {tabelle}")
+    except (asyncpg.exceptions.UndefinedTableError,
+            asyncpg.exceptions.UndefinedColumnError):
+        # Tabelle nie gebaut oder Migration 0026 noch nicht gelaufen
+        # → leerer Ideen-Zweig statt 500.
         return [], 0
 
-    # Alle Parent-Beziehungen merken (auch für gefilterte Objekte — der
-    # Vorfahren-Walkup braucht die komplette Kette), aber nur fachliche
-    # Objekte in den Baum aufnehmen.
+    # Alle Parent-Beziehungen + Workspace-Bindungen merken (auch für
+    # gefilterte Objekte — der Vorfahren-/Wurzel-Walkup braucht die
+    # komplette Kette), aber nur fachliche Objekte des ANGEFRAGTEN
+    # Workspaces in den Baum aufnehmen.
     alle_parents: dict[str, str | None] = {}
-    objekte: dict[str, dict] = {}
+    eigene_ws: dict[str, str | None] = {}
     for r in rows:
         oid = str(r["id"])
         alle_parents[oid] = str(r["parent"]) if r["parent"] is not None else None
+        ws = r["workspace_id"]
+        eigene_ws[oid] = str(ws) if ws is not None else None
+
+    def _wurzel(oid: str) -> str:
+        """Baum-Wurzel von oid (parent-Kette hoch, Zyklus-sicher)."""
+        gesehen = {oid}
+        cur = alle_parents.get(oid)
+        root = oid
+        while cur and cur not in gesehen:
+            gesehen.add(cur)
+            root = cur
+            cur = alle_parents.get(cur)
+        return root
+
+    # §19.3: Projekt-Zugriff des Users auf die Wurzel (viewer genügt zum
+    # Sehen). Wurzeln OHNE projekt.json (Altbestand) bleiben offen —
+    # identisch zu _pruefe_zugriff im API-Layer. Gecacht je Wurzel.
+    from .. import storage as _storage
+    _zugriff_cache: dict[str, bool] = {}
+
+    def _wurzel_sichtbar(root_id: str) -> bool:
+        sichtbar = _zugriff_cache.get(root_id)
+        if sichtbar is None:
+            if not (_storage.DATA_DIR / "projekte" / root_id
+                    / "projekt.json").is_file():
+                sichtbar = True  # Altbestand/Dev-Modus: kein Zugriffsschutz
+            else:
+                sichtbar = _storage.hat_zugriff(
+                    root_id, str(user.get("id") or "user"), "viewer")
+            _zugriff_cache[root_id] = sichtbar
+        return sichtbar
+
+    objekte: dict[str, dict] = {}
+    for r in rows:
+        oid = str(r["id"])
         if str(r["type"]) in LANDSCAPE_TECHNISCHE_TYPEN:
             continue  # technisches Artefakt → nicht im Landscape-Baum
+        # Workspace-Filter: Bindung über die Baum-Wurzel, strikt.
+        # Wurzel ohne workspace_id (Altbestand) oder fremder Workspace
+        # → Objekt bleibt unsichtbar (Isolation geht vor Anzeige).
+        root_id = _wurzel(oid)
+        if eigene_ws.get(root_id) != workspace_id:
+            continue
+        if not _wurzel_sichtbar(root_id):
+            continue
         objekte[oid] = _landscape_knoten(
             oid, str(r["title"] or oid), str(r["type"]), r["status"])
 
@@ -4141,7 +4203,11 @@ async def get_landscape(
             workspace_id,
         )
         # ---- idee-Baum (PG-Schema z.B. 'aistudio_test') ----
-        idee_wurzeln, idee_gesamt = await _landscape_idee_baum(conn)
+        # t_262ebf4d: workspace-scoped + §19.3 — fremde Workspace-Objekte
+        # bleiben draußen; ein leerer 💡-Zweig wird ganz weggelassen
+        # (Frontend sucht 'idee-root' per find() und fechtet undefined ab).
+        idee_wurzeln, idee_gesamt = await _landscape_idee_baum(
+            conn, workspace_id, user)
 
     by_id: dict[str, dict] = {
         str(r["id"]): {
@@ -4251,13 +4317,18 @@ async def get_landscape(
             LANDSCAPE_PROZESSE_ROOT_ID, "🔄 Prozesse", "process-root",
             "active", prozess_kinder))
 
-    entwicklung = _landscape_knoten(
-        _LANDSCAPE_IDEEN_ROOT_ID, "💡 Entwicklungsideen", "idee-root",
-        "active", idee_wurzeln)
+    # t_262ebf4d: 💡 Entwicklungsideen nur als Zweig, wenn der Workspace
+    # Ideen hat — leerer Pseudo-Knoten ("💡 Entwicklungsideen" ohne Kinder)
+    # verwirrt im Explorer (Zweig entfällt komplett, keine leere Hülle).
+    ast_zweige: list[dict] = bc_knoten + prozess_branch
+    if idee_wurzeln:
+        ast_zweige.append(_landscape_knoten(
+            _LANDSCAPE_IDEEN_ROOT_ID, "💡 Entwicklungsideen", "idee-root",
+            "active", idee_wurzeln))
 
     wurzel = _landscape_knoten(
         str(workspace_id), ws_name, "workspace", "active",
-        bc_knoten + prozess_branch + [entwicklung])
+        ast_zweige)
 
     def _typ_zaehler(typ: str) -> int:
         return sum(1 for n in by_id.values() if n["node_type"] == typ)
