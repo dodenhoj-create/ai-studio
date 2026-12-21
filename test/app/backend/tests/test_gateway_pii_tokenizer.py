@@ -36,18 +36,30 @@ class TestRouteRehydrate:
         return fake_call
 
     def test_scrub_und_rehydrate_kreislauf(self):
+        """Live-Frage 21.12.: Test machte einen ECHTEN ollama-Cloud-Call und
+        fiel bei Session-Limit (HTTP 429) als FAIL durch. Deterministisch
+        umgebaut: Fake-Call captured die Messages, geprüft wird, dass die
+        E-Mail vor dem LLM-Call pseudonymisiert wurde (kein Live-Provider
+        mehr nötig)."""
         capture = []
+
+        def fake_call(pid, msgs, hint, temp, mt):
+            capture.append([dict(m) for m in msgs])
+            return ("Kontakt: <EMAIL_01>", {"usage": {}})
 
         async def _leer(ws):
             return {}
-        content, info = gw.route_sync(
-            [{"role": "user", "content":
-              "Max Müller hat die Mail max@firma.de geschrieben."}],
-            "chat", workspace_id=None, temperatur=0.1)
+        with patch.object(gw, "_available", return_value=True), \
+             patch.object(gw, "_call_via_llm_module", fake_call), \
+             patch.object(gw, "_workspace_routing", _leer):
+            content, info = gw.route_sync(
+                [{"role": "user", "content":
+                  "Max Müller hat die Mail max@firma.de geschrieben."}],
+                "chat")
         # Ohne workspace keine Namen (known_names=None), aber E-Mail wird
-        # reversibel getokenisiert (Rust-Engine aktiv im Test-Stack) —
-        # hier im Host-Test ohne Wheel: Python-Engine.
-        assert "max@firma.de" not in capture[-1][0]["content"] if capture else True
+        # reversibel getokenisiert:
+        assert "max@firma.de" not in capture[0][0]["content"]
+        assert "<EMAIL_" in capture[0][0]["content"]
 
     def test_rehydrate_llm_echo(self):
         """LLM wiederholt Tokens → Antwort enthält Originale wieder."""
