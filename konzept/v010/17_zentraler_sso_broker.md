@@ -1083,6 +1083,16 @@ Alle Session-Cookies (`julyve_idm_sso`, `aistudio_session`, `julyve_web_session`
 * **Asymmetrische Signatur (RS256):** Das IDM signiert sämtliche Tokens mit seinem privaten RSA-2048/4096-Schlüssel. Die Dienste besitzen lediglich den öffentlichen Schlüssel (abgerufen via JWKS). Selbst bei einer vollständigen Kompromittierung des Website- oder Wiki-Containers kann ein Angreifer keine gültigen Tokens für das AI Studio fälschen.
 * **PII-Verschlüsselung im Ruhezustand:** Gemäß `konzept-c4e3e9` (Migration 0020) bleiben `email_encrypted` und `name_encrypted` in der Datenbank AES-256-GCM-verschlüsselt. Die Entschlüsselung mittels KMS-KEK erfolgt ausschließlich im Arbeitsspeicher des IDM zum Zeitpunkt der Token-Ausstellung bzw. beim Abruf von `/oauth/userinfo`.
 
+### 16.8.4 Secret-Rotation (OIDC-Client-Secrets) — etablierte Praxis (Stand 21.12.2026, erprobt am `website`-Client)
+
+1. **Neues Secret:** `secrets.token_urlsafe(32)` (43 Zeichen base64url, >= 32 Byte Entropie). Referenz in Doku/Task nur als SHA-256-Präfix, nie im Klartext.
+2. **Alle Touchpoints setzen** (9 Stellen beim `website`-Client): IDM-Test-Volume `/app/data/oidc/clients.json` (`docker exec julyve-idm-api python3 …`), IDM-Repo-Kopie `oidc/clients.test.json`, IDM-Prod Bind-Mount `oidc/clients.prod.json` (=live), `julyve-website/.env.test`, Root-`.env`, `.env.prod`. Deploy-Anker: Staging `--env-file .env.test -p julyve-web-staging`, Prod `--env-file .env.prod -p julyve-web` (jeweils `up -d --no-deps --force-recreate <service>`).
+3. **Kein IDM-Restart nötig:** `_load_oidc_clients()` liest die Client-Registry pro Request; File-Edit greift sofort (empirisch verifiziert am 21.12.2026). Website-Container brauchen nach `.env`-Änderung nur Recreate; Env-Diff per `docker inspect` muss **ausschließlich** `IDM_CLIENT_SECRET_WEBSITE` zeigen.
+4. **Empirische Alt/Neu-Verifikation statt Fake-Code-Probe:** Der Token-Endpoint prüft den Authorization-Code **vor** der Client-Auth — ein Fake-Code liefert immer `401 invalid_grant` und beweist NICHTS übers Secret. Korrekt ist der **Authorize-Dance**: `POST /api/auth/authorize` (`response_type=code`, PKCE S256, QA-User-Credentials) → Code aus `Location`-Header → `POST /api/auth/token` mit dem zu testenden Secret. Erwartet: altes Secret → `401 {"detail":{"error":"invalid_client"}}`, neues Secret → `200` (Token-Set). Baseline vor der Rotation: altes Secret → `200`.
+5. **Browser-Flows je Stack + Full-Suite:** Website-Login (OIDC via „Login"-CTA → IDM-Formular → Callback → BFF-Session), Logout-Symmetrie, Registrierungs-Pfad (seit V005 über `aistudio[ -test].julyve.de/register?plan=free`, JML-Join; die Website-`/register`-Page ist 404 — nur `/api/register` existiert als API), dann `e2e_silent_auth.py` (A–I+S, `E2E_ENV=test|prod`, 24/24).
+6. **QA-Reste aufräumen:** IDM-User per Service-Key-API löschen; Studio-Seite: `julyve_ws_*`-Schema `DROP CASCADE` + Memberships/Workspaces/Enterprise-User-Zeilen löschen (PII-Spalten sind verschlüsselt — Suche über `created_at`-Fenster statt Email).
+7. **Git-Hygiene:** `git check-ignore -v` für `.env*` (Website-Catch-all) und `oidc/clients*.json` (IDM); Restwert-Sweep `rg --hidden --no-ignore -F <alter Wert>` = 0 Treffer außer bewusst verbleibenden Lokalstellen (Backup-Mirror), die nach der Rotation zu löschen sind.
+
 ---
 
 ## 16.9 Cross-References
