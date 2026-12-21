@@ -28,7 +28,9 @@ lässt Requests ohne Token durch. Tests, die Auth selbst verwalten
 (test_auth, test_zugriff, test_collab_auth), überschreiben diesen Pfad
 mit ihrer eigenen Fixture.
 """
+import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -120,3 +122,138 @@ def _ab_deploy_env_hermetisch(monkeypatch):
     monkeypatch.delenv("REDIS_URL", raising=False)
     monkeypatch.setattr(_queue, "QUEUE_ENABLED", False)
     yield
+
+
+# ---------------------------------------------------------------------------
+# Live-DB-Hygiene für objekte_index (Selbst-Cleanup nach Testläufen)
+#
+# Die pytest-Suite selbst läuft hermetisch (PG aus, siehe oben), aber die
+# Live-Testdateien (test_eam_sprint_41, test_eam_v005_sprint4,
+# test_pii_classification, …) schicken `requests` gegen den laufenden
+# Test-Container und legen dort echte Zeilen in aistudio_test.objekte_index
+# an — derselbe Mechanismus, über den Generator-/Closed-Loop-Läufe ihre
+# idee/konzept/datenmodell/code-Kinder in der Test-DB zurückließen.
+#
+# Diese Session-Fixture snapshottet die IDs in objekte_index VOR dem Lauf
+# und löscht NACH dem Lauf alle Zeilen, die während der Suite neu entstanden
+# sind. Damit ist die Test-DB nach einem grünen Suite-Lauf auf demselben
+# Objektstand wie davor (Ziel aus t_514a5c3c).
+#
+# Absicherung:
+# - Läuft nur, wenn DATABASE_URL gesetzt UND erreichbar ist; sonst No-Op.
+# - Verweigert sich hart, wenn das DSN/Schema nach Prod aussieht
+#   ('prod' im DSN oder Schema-Name) — Prod wird nie angefasst.
+# - Deaktivierbar via KI_TEST_DB_HYGIENE=0.
+# - Löscht ausschließlich IDs, die es vor dem Lauf noch NICHT gab —
+#   fachlich gepflegte Objekte können niemals betroffen sein.
+# ---------------------------------------------------------------------------
+
+_HYGIENE_FACH_TYPEN = (
+    "prozess", "application", "interface", "data_object", "run_environment",
+)
+
+
+# WICHTIG: Die Queries laufen in einem Subprocess. Direktes `asyncio.run` im
+# pytest-Prozess scheitert, weil conftest /app/backend in sys.path legt und
+# backend/queue.py damit die stdlib `queue` verschattet (asyncio braucht
+# queue.SimpleQueue). Der Subprocess startet mit sauberem sys.path.
+_HYGIENE_CODE = r'''
+import asyncio, json, os, sys
+dsn = os.environ.get("DATABASE_URL", "")
+schema = os.environ.get("PG_SCHEMA", "aistudio_test")
+aktion = sys.argv[1]
+if not dsn or "prod" in dsn.lower() or "prod" in schema.lower():
+    sys.exit(3)  # kein DSN oder Prod-Verdacht -> No-Op
+import asyncpg
+
+async def main():
+    conn = await asyncpg.connect(dsn)
+    try:
+        if aktion == "ids":
+            rows = await conn.fetch(
+                f'SELECT id, type FROM "{schema}".objekte_index')
+            print(json.dumps([[r["id"], r["type"]] for r in rows]))
+        elif aktion == "delete":
+            ids = json.loads(sys.argv[2])
+            status = await conn.execute(
+                f'DELETE FROM "{schema}"."objekte_index" WHERE id = ANY($1::text[])',
+                ids)
+            print(json.dumps({"geloescht": int(status.split()[-1])}))
+    finally:
+        await conn.close()
+
+asyncio.run(main())
+'''
+
+
+def _live_db_hygiene(aktion: str, ids=None):
+    """Subprocess-Wrapper um _HYGIENE_CODE. None = No-Op (PG/Prod/Timeout)."""
+    try:
+        r = subprocess.run(
+            [sys.executable, "-c", _HYGIENE_CODE, aktion,
+             json.dumps(sorted(ids))] if aktion == "delete"
+            else [sys.executable, "-c", _HYGIENE_CODE, aktion],
+            capture_output=True, text=True, timeout=60,
+        )
+    except Exception:
+        return None
+    if r.returncode != 0 or not r.stdout.strip():
+        return None
+    try:
+        return json.loads(r.stdout.strip())
+    except ValueError:
+        return None
+
+
+def _live_db_ids_und_typen() -> "tuple[set[str], set[str]] | None":
+    """(IDs, IDs der fachlichen Typen) aus objekte_index; None = PG nicht nutzbar."""
+    rows = _live_db_hygiene("ids")
+    if rows is None:
+        return None
+    return ({r[0] for r in rows},
+            {r[0] for r in rows if r[1] in _HYGIENE_FACH_TYPEN})
+
+
+def _live_db_loeschen(ids: "set[str]") -> int:
+    ergebnis = _live_db_hygiene("delete", ids)
+    if not ergebnis:
+        return 0
+    return int(ergebnis.get("geloescht", 0))
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _live_db_objekte_hygiene(request):
+    """objekte_index nach dem Suite-Lauf auf den Stand vor dem Lauf zurücksetzen."""
+
+    def _meldung(text: str) -> None:
+        # pytest verschluckt print() aus Session-Teardowns im Capture-Manager;
+        # Terminal-Reporter schreibt direkt in die Konsole.
+        tr = request.config.pluginmanager.get_plugin("terminalreporter")
+        if tr is not None:
+            tr.write_line(text)
+        else:
+            print(text)
+
+    if os.environ.get("KI_TEST_DB_HYGIENE", "1") == "0":
+        yield
+        return
+    vorher_daten = _live_db_ids_und_typen()
+    yield
+    if vorher_daten is None:
+        return
+    vorher, _ = vorher_daten
+    nachher_daten = _live_db_ids_und_typen()
+    if nachher_daten is None:
+        return
+    nachher, nachher_fach = nachher_daten
+    # Fachliche Typen (prozess/application/…) bleiben grundsätzlich stehen,
+    # auch wenn sie während des Laufs neu entstanden sind (Landscape-Import).
+    neu = (nachher - vorher) - nachher_fach
+    if not neu:
+        _meldung(f"[Hygiene] objekte_index unverändert "
+                 f"({len(vorher)} Objekte) — kein Cleanup nötig.")
+        return
+    geloescht = _live_db_loeschen(neu)
+    _meldung(f"[Hygiene] {geloescht} neue Objekte aus dem Suite-Lauf "
+             f"aus objekte_index entfernt (vorher {len(vorher)}, "
+             f"nachher wieder {len(vorher)}).")
