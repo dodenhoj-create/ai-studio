@@ -275,12 +275,6 @@ export default function GlobalSearchBar({ workspaceId, onOeffnenNode }: GlobalSe
             }}
           >✕</button>
         )}
-        {!query && (
-          <span style={{
-            fontSize: 10, color: '#6b7280', border: '1px solid #2a2e35',
-            borderRadius: 3, padding: '1px 4px', whiteSpace: 'nowrap',
-          }}>Ctrl K</span>
-        )}
       </div>
 
       {/* ---- Dropdown ---- */}

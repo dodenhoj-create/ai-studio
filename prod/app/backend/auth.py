@@ -369,6 +369,41 @@ async def _pg_user_aktualisieren(user_id: str, felder: dict) -> dict | None:
     except Exception:
         logging.getLogger(__name__).warning(
             "PG-Cache-Refresh nach UPDATE fehlgeschlagen", exc_info=True)
+
+    # Fix #3 (Konzept §19.8): PII-Felder in julyve_enterprise.users
+    # synchronisieren, damit Profiländerung in beiden Tabellen steht.
+    # bytea-Spalten brauchen .encode('utf-8') wie im register()-Fix.
+    if pii_einzel and pool is not None:
+        try:
+            idm_spalten = []
+            idm_werte = []
+            idx = 2
+            if "email_encrypted" in pg_felder:
+                idm_spalten.append(f"email_encrypted = ${idx}")
+                idm_werte.append(pg_felder["email_encrypted"].encode("utf-8"))
+                idx += 1
+            if "email_bidx" in pg_felder:
+                idm_spalten.append(f"email_bidx = ${idx}")
+                idm_werte.append(pg_felder["email_bidx"])
+                idx += 1
+            if "name_encrypted" in pg_felder:
+                idm_spalten.append(f"name_encrypted = ${idx}")
+                idm_werte.append(pg_felder["name_encrypted"].encode("utf-8"))
+                idx += 1
+            if idm_spalten:
+                await pool.execute(
+                    f"UPDATE julyve_enterprise.users SET {', '.join(idm_spalten)} WHERE id = $1",
+                    user_id, *idm_werte)
+                logger.info("IDM-User %s synchronisiert (Profil-Update)", user_id[:8])
+        except Exception as idm_err:  # noqa: BLE001 — best-effort
+            logging.getLogger(__name__).warning(
+                "IDM-Sync nach Profil-Update fehlgeschlagen: %s", idm_err)
+
+    # Missbrauchsschutz: Verifizierung (Mail-Link, SSO-/IDM-Aktivierung)
+    # schaltet das Free-Kontingent der Workspaces frei.
+    if felder.get("verified") is True:
+        await _free_kontingent_freischalten(user_id)
+
     return ergebnis
 
 
@@ -376,6 +411,25 @@ async def _pg_user_aktualisieren(user_id: str, felder: dict) -> dict | None:
 
 class AuthFehler(Exception):
     pass
+
+
+# Free-Kontingent (Credits) fuer neue Self-Registration-Workspaces (= 20 EUR).
+FREE_CREDITS = 200
+
+
+async def _free_kontingent_freischalten(user_id: str) -> None:
+    """Nach Verifizierung: Free-Kontingent der Workspaces des Users gutschreiben.
+
+    Best-effort (Fehler werden geloggt, blockieren die Verifizierung nicht).
+    """
+    try:
+        anzahl = await database.workspace_free_credits_freischalten(user_id)
+        if anzahl:
+            logger.info("Free-Kontingent fuer User %s freigeschaltet "
+                        "(%d Workspace(s))", str(user_id)[:8], anzahl)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Free-Kontingent-Freischaltung fuer %s fehlgeschlagen: %s",
+                       str(user_id)[:8], e)
 
 
 def _neues_user_dict(name: str, email: str, passwort_hash: str,
@@ -443,16 +497,53 @@ async def register(name: str, email: str, password: str,
             user.pop("verify_token", None)
         user = await _pg_neuen_user_anlegen(user)
 
+        # Konzept v009 §19.4: User ebenfalls in julyve_enterprise.users
+        # (IDM-Tabelle) anlegen, damit der Workspace-FK workspaces_owner_fk
+        # den Owner referenzieren kann. Gleiche ID wie in aistudio_test.users.
+        if _pg_aktiv():
+            try:
+                from . import database as _db
+                from . import user_pii as _pii
+                pool = await _db.get_pool()
+                if pool is not None and await _db.pii_migration_fertig():
+                    pii = _pii.encrypt_user_fields(
+                        str(user.get("email") or ""),
+                        str(user.get("name") or ""))
+                    # julyve_enterprise.users verwendet bytea für die
+                    # verschluesselten Felder (aistudio_test.users hat text).
+                    await pool.execute(
+                        """
+                        INSERT INTO julyve_enterprise.users
+                            (id, email_encrypted, email_bidx,
+                             name_encrypted, role, status)
+                        VALUES ($1, $2, $3, $4, 'admin', 'active')
+                        ON CONFLICT (id) DO NOTHING
+                        """,
+                        user["id"],
+                        pii["email_encrypted"].encode("utf-8"),
+                        pii["email_bidx"],
+                        pii["name_encrypted"].encode("utf-8"))
+                logger.info("IDM-User %s in julyve_enterprise.users angelegt", email)
+            except Exception as idm_err:  # noqa: BLE001 — best-effort
+                logger.warning("IDM-User-Eintrag für %s fehlgeschlagen: %s", email, idm_err)
+
         # Task 1.3 (Multi-Tenant Phase 1): Workspace + Schema + Owner-Membership
         if _pg_aktiv():
             try:
                 from . import database as _db
+                # Missbrauchsschutz (v010 §18.11 C.3): KI-Guthaben erst nach
+                # E-Mail-Verifizierung. Unverifizierte Accounts starten mit 0
+                # Credits; verify_email/update_user_felder(verified=True)
+                # schalten das Free-Kontingent frei (free_credits_pending).
                 ws = await _db.workspace_erstellen(
                     name="Mein Workspace",
                     owner_user_id=user["id"],
                     tier="starter",
                     tier_status="trial",
-                    credits_total=200,
+                    credits_total=(FREE_CREDITS if user.get("verified")
+                                   else 0),
+                    settings=(None if user.get("verified")
+                              else {"free_credits_pending": FREE_CREDITS}),
                 )
                 user["workspaces"] = [{
                     "workspace_id": ws["id"],
@@ -802,6 +893,20 @@ def lade_users() -> list[dict]:
     if _pg_aktiv():
         return lade_users_cache()
     return _lade_users()
+
+
+def dev_modus_aktiv() -> bool:
+    """Dev-Modus (anonymer Admin-Fallback) NUR bei explizitem KI_DEV_MODE=true.
+
+    Sicherheitsfix 20.12.2026: Vorher reichte ein leerer User-Cache
+    (lade_users() == []), z. B. weil der Cache im Async-Kontext nie geladen
+    wurde — dann bekam jeder anonyme Request den Admin-User 'user'.
+    Jetzt muss der Dev-Modus aktiv eingeschaltet werden (Tests: conftest.py).
+    """
+    import os as _os
+    if _os.environ.get("KI_DEV_MODE", "").strip().lower() not in ("1", "true", "yes"):
+        return False
+    return not lade_users()
 
 
 def speichere_users(users: list[dict]) -> None:

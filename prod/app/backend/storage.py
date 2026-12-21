@@ -75,13 +75,13 @@ def _schreibe_renderung(obj: dict) -> None:
         zeilen += ["## Quelldateien", ""]
         for p in quelldateien:
             zeilen.append(
-                f"- [`{p}`](/api/konzept-datei?pfad={p})  "
+                f"- [`{p}`](/api/konzept-datei?pfad={p}&objekt_id={obj['id']})  "
                 f"*(Konzept-Verzeichnis: `/app/konzept/{p}`)*")
         zeilen += [
             "",
             "Die Quelldateien liegen im gemounteten Konzept-Verzeichnis "
             "(`C:/Data/privat/AI/projekte/AI-Studio/konzept` bzw. im Container "
-            "`/app/konzept`) und sind über `GET /api/konzept-datei?pfad=<pfad>` "
+            "`/app/konzept`) und sind über `GET /api/konzept-datei?pfad=<pfad>&objekt_id=<id>` "
             "abrufbar.",
             "",
         ]
@@ -96,97 +96,6 @@ def _schreibe_renderung(obj: dict) -> None:
     p = OBJEKTE_DIR / obj["id"] / "renderung.md"
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text("\n".join(zeilen) + "\n", encoding="utf-8")
-
-
-# ------------------------------------------- Konzept als Datei (Kreislauf-Hook)
-
-def _konzept_slug(titel: str) -> str:
-    """Titel → Datei-Slug in kebab-case (keine Leerzeichen/Umlaute/Sonderzeichen)."""
-    s = str(titel or "").lower()
-    for a, b in (("ä", "ae"), ("ö", "oe"), ("ü", "ue"), ("ß", "ss")):
-        s = s.replace(a, b)
-    s = re.sub(r"[^a-z0-9]+", "-", s).strip("-")
-    return (s[:80] or "konzept").strip("-") or "konzept"
-
-
-def _konzept_versions_ordner(data: dict) -> str:
-    """Konzept-Version → Verzeichnisname v00X (data.version, Default v009).
-
-    Tolerant: 'v009'/'V009'/'9'/9 → 'v009'; ungültige Werte fallen auf v009.
-    """
-    raw = (data or {}).get("version")
-    if raw is None:
-        return "v009"
-    txt = str(raw).strip().lower().lstrip("v")
-    try:
-        return f"v{int(txt):03d}"
-    except ValueError:
-        return "v009"
-
-
-def _konzept_markdown(obj: dict) -> str:
-    """Markdown-Volltext des Konzept-Objekts (renderung_full oder Beschreibung)."""
-    data = obj.get("data") or {}
-    voll = data.get("renderung_full")
-    body = voll.strip() if isinstance(voll, str) and voll.strip() \
-        else (obj.get("beschreibung") or "").strip()
-    zeilen = [
-        f"# {obj['title']}",
-        "",
-        f"**Objekt-ID:** `{obj['id']}` | **Typ:** {obj['type']} | "
-        f"**Status:** {obj['status']} | "
-        f"**Konzept-Version:** {_konzept_versions_ordner(data)}",
-        "",
-        "*Automatisch von der Verfeinerungs-Pipeline geschrieben "
-        "(Konzept-Kreislauf-Hook).*",
-        "",
-        body or "(kein Inhalt)",
-    ]
-    return "\n".join(zeilen) + "\n"
-
-
-def _schreibe_konzept_datei(obj: dict) -> str | None:
-    """Konzept-Objekt als Markdown in das Konzept-Verzeichnis schreiben.
-
-    Hook der bestehenden Verfeinerungslogik (KEINE neue Pipeline): gerufen
-    bei der Erzeugung eines Konzepts (`neues_objekt`) und bei jeder
-    Daten-/Beschreibungsänderung (`update_objekt`). Ziel:
-    `/app/konzept/<v00X>/<slug>.md` — slug = Titel in kebab-case, v00X =
-    `data.version` (Default v009).
-
-    - Verzeichnis nicht vorhanden (Host-Dev/Tests ohne Mount) → None, still.
-    - Liegt am Ziel-Pfad schon das Konzept eines ANDEREN Objekts → Kollision:
-      kurze Objekt-ID als Suffix (`slug-ad3fe9.md`).
-    - Returns: relativer Pfad ("v009/slug.md") oder None.
-    """
-    if (obj.get("type") or "") != "konzept":
-        return None
-    basis = Path(config.KI_KONZEPT_DIR)
-    try:
-        if not basis.is_dir():
-            return None
-    except OSError:
-        return None
-    verz = _konzept_versions_ordner(obj.get("data") or {})
-    slug = _konzept_slug(obj.get("title"))
-    ziel = basis / verz / f"{slug}.md"
-    if ziel.is_file():
-        try:
-            marker = ziel.read_text(encoding="utf-8", errors="replace")[:400]
-        except OSError:
-            marker = ""
-        if f"`{obj['id']}`" not in marker and f"id: {obj['id']}" not in marker:
-            kurz = str(obj.get("id") or "").split("-")[-1] or "dup"
-            ziel = basis / verz / f"{slug}-{kurz}.md"
-    try:
-        ziel.parent.mkdir(parents=True, exist_ok=True)
-        ziel.write_text(_konzept_markdown(obj), encoding="utf-8")
-    except OSError as e:
-        logging.warning("Konzept-Datei %s konnte nicht geschrieben werden: %s",
-                        ziel, e)
-        return None
-    return f"{verz}/{ziel.stem}.md"
-
 
 
 def _aktualisiere_index(obj: dict) -> None:
@@ -360,7 +269,8 @@ def _pruefe_typ_status(type_: str, status: str) -> None:
 
 def neues_objekt(type_: str, title: str, parent: str | None = None,
                  beschreibung: str = "", data: dict | None = None,
-                 user: str = "user") -> dict:
+                 user: str = "user",
+                 workspace_id: str | None = None) -> dict:
     """Neues Objekt anlegen: Verzeichnis + objekt.json + renderung.md + Index.
 
     Bei `type_ == "idee"` wird zusaetzlich die Projekt-Berechtigung angelegt:
@@ -380,6 +290,8 @@ def neues_objekt(type_: str, title: str, parent: str | None = None,
         "modified": jetzt,
         "beschreibung": beschreibung,
         "data": data or {},
+        "workspace_id": workspace_id,
+        "owner_user_id": user,
     }
     if parent:
         p = lade_objekt(parent)
@@ -391,23 +303,6 @@ def neues_objekt(type_: str, title: str, parent: str | None = None,
     # §19.3: Projekt-Berechtigung anlegen (owner = eingeloggter User)
     if type_ == "idee":
         projekt_anlegen(oid, owner_user_id=user)
-    # Konzept als Datei (Kreislauf-Hook): ein frisch erzeugtes Konzept wird
-    # sofort als Markdown im Konzept-Verzeichnis abgelegt (/app/konzept/v00X/
-    # SLUG.md) und der relative Pfad in data.source_files verlinkt — voller
-    # Konzept-Kreislauf, Teil der Verfeinerungslogik (KEINE neue Pipeline).
-    if type_ == "konzept":
-        try:
-            relpfad = _schreibe_konzept_datei(obj)
-            if relpfad:
-                neue_data = dict(obj.get("data") or {})
-                liste = [str(p) for p in (neue_data.get("source_files") or [])]
-                if relpfad not in liste:
-                    liste.insert(0, relpfad)
-                neue_data["source_files"] = liste
-                obj["data"] = neue_data
-        except Exception:  # noqa: BLE001 — Kreislauf-Hook darf Erzeugung nie sprengen
-            logging.warning("Konzept-Datei-Hook für %s fehlgeschlagen",
-                            oid, exc_info=True)
     _schreibe_json(OBJEKTE_DIR / oid / "objekt.json", obj)
     _schreibe_renderung(obj)
     _aktualisiere_index(obj)
@@ -475,27 +370,6 @@ def update_objekt(oid: str, felder: dict, user: str = "user",
     _schreibe_json(OBJEKTE_DIR / oid / "objekt.json", obj)
     _schreibe_renderung(obj)
     _aktualisiere_index(obj)
-    # Konzept als Datei (Kreislauf-Hook): bei jeder Änderung eines Konzepts
-    # die Markdown-Datei im Konzept-Verzeichnis nachziehen und den relativen
-    # Pfad (einmalig) in data.source_files verlinken. Direkter JSON-Write
-    # statt erneutem update_objekt → keine Rekursion, kein Snapshot-Noise.
-    if obj.get("type") == "konzept":
-        try:
-            relpfad = _schreibe_konzept_datei(obj)
-            if relpfad:
-                daten = dict(obj.get("data") or {})
-                liste = [str(p) for p in (daten.get("source_files") or [])
-                         if str(p)]
-                if relpfad not in liste:
-                    liste.insert(0, relpfad)
-                    daten["source_files"] = liste
-                    obj["data"] = daten
-                    _schreibe_json(OBJEKTE_DIR / oid / "objekt.json", obj)
-                    _schreibe_renderung(obj)
-                    _aktualisiere_index(obj)
-        except Exception:  # noqa: BLE001 — Kreislauf-Hook darf Updates nie sprengen
-            logging.warning("Konzept-Datei-Sync für %s fehlgeschlagen",
-                            oid, exc_info=True)
     # Stale-Propagation (§18.14): erst NACH dem Schreiben des geänderten Objekts,
     # damit die abhängigen Objekte auf dem aktuellen Stand sind. Die
     # Markierung selbst läuft mit propagieren=False (sonst Endlosschleife).
@@ -577,7 +451,8 @@ def loesche_objekt(oid: str, rekursiv: bool = True) -> int:
     return geloescht + 1
 
 
-def alle_objekte(user_id: str | None = None) -> list[dict]:
+def alle_objekte(user_id: str | None = None,
+                 workspace_id: str | None = None) -> list[dict]:
     """Alle Objekte lesen.
 
     Ohne user_id: alle Objekte (Dev-Modus / Altbestand).
@@ -623,6 +498,12 @@ def alle_objekte(user_id: str | None = None) -> list[dict]:
                     except (ObjektNichtGefunden, KeyError, TypeError, ValueError):
                         root_id = obj["id"]
                 if not _hat_wurzel_zugriff(root_id, user_id):
+                    continue
+            # Workspace-Filter: nur Wurzeln mit passender workspace_id
+            # (Legacy-Objekte ohne workspace_id werden immer gezeigt).
+            if workspace_id and not obj.get("parent"):
+                obj_ws = obj.get("workspace_id")
+                if obj_ws is not None and obj_ws != workspace_id:
                     continue
             out.append(obj)
     return out
@@ -828,7 +709,8 @@ def _filtere_zugaengliche_wurzeln(wurzeln: list[dict],
     return zugaenglich
 
 
-def baum(user_id: str | None = None) -> dict:
+def baum(user_id: str | None = None,
+         workspace_id: str | None = None) -> dict:
     """Gesamten Objekt-Baum als verschachtelte Struktur liefern.
 
     Jeder Knoten trägt zusätzlich `token_schaetzung`: geschätzte Tokens für die
@@ -864,6 +746,12 @@ def baum(user_id: str | None = None) -> dict:
     wurzeln = [knoten(oid) for oid, o in objs.items()
                if not (o.get("parent") in objs)]
     wurzeln = _filtere_zugaengliche_wurzeln(wurzeln, user_id)
+    # Workspace-Filter: nur Wurzeln mit passender workspace_id
+    # (Legacy-Wurzeln ohne workspace_id werden immer gezeigt).
+    if workspace_id:
+        wurzeln = [w for w in wurzeln
+                   if w.get("workspace_id") is None
+                   or w.get("workspace_id") == workspace_id]
     return {"wurzeln": wurzeln, "anzahl": len(objs)}
 
 

@@ -2161,10 +2161,17 @@ export const api = {
       method: 'POST', body: JSON.stringify({ email, password }),
     }),
   /** POST /api/auth/register — Name + Email + Passwort → User + verify_token (201, KEIN JWT). */
-  authRegister: (name: string, email: string, password: string) =>
+  authRegister: (name: string, email: string, password: string,
+    schutz?: { website?: string; form_started_at?: number; altcha?: string }) =>
     req<RegisterAntwort>('/api/auth/register', {
-      method: 'POST', body: JSON.stringify({ name, email, password }),
+      method: 'POST', body: JSON.stringify({ name, email, password, ...schutz }),
     }),
+  /** GET /api/auth/config — öffentliche Client-Konfiguration (captcha_enabled). */
+  authConfig: () => req<{ captcha_enabled: boolean }>('/api/auth/config'),
+  /** GET /api/auth/captcha-challenge — ALTCHA-kompatible PoW-Challenge (nur bei captcha_enabled). */
+  authCaptchaChallenge: () => req<{
+    algorithm: string; challenge: string; maxnumber: number; salt: string; signature: string
+  }>('/api/auth/captcha-challenge'),
   /** GET /api/auth/verify?token=... — Verifizierungs-Link prüfen → JWT + User. */
   authVerify: (token: string) =>
     req<AuthAntwort>(`/api/auth/verify?token=${encodeURIComponent(token)}`),
@@ -2173,9 +2180,9 @@ export const api = {
   /** GET /api/auth/bff — OIDC-BFF-Session-Status (aistudio_session-Cookie,
    *  Konzept v009 Kapitel 16): {user} oder 401. Das Frontend speichert kein
    *  Rohtoken mehr — die Session lebt serverseitig im Redis. */
-  authBffMe: () => req<{ user: AuthUser }>('/api/auth/bff'),
+  authBffMe: () => req<{ user: AuthUser; token?: string }>('/api/auth/bff', { cache: 'no-store' }),
   /** GET /api/auth/me — aktuellen User zum Token laden (401 wenn ungültig). */
-  authMe: () => req<{ user: AuthUser }>('/api/auth/me'),
+  authMe: () => req<{ user: AuthUser }>('/api/auth/me', { cache: 'no-store' }),
 
   // ------------------------------------------------------ API-Keys (Phase 2)
 
@@ -2355,15 +2362,16 @@ export const api = {
       method: 'DELETE',
     }),
 
-  baum: () => req<BaumAntwort>('/api/baum'),
-  alleObjekte: () => req<Objekt[]>('/api/objekte'),
+  baum: (workspaceId?: string) => req<BaumAntwort>(`/api/baum${workspaceId ? `?workspace_id=${workspaceId}` : ''}`),
+  alleObjekte: (workspaceId?: string) => req<Objekt[]>(`/api/objekte${workspaceId ? `?workspace_id=${workspaceId}` : ''}`),
   objekt: (id: string) => req<Objekt>(`/api/objekte/${id}`),
   /** renderung.md als Text (voller Konzept-Kreislauf) — null bei 404/leer. */
   renderung: (id: string) => reqText(`/api/objekte/${id}/renderung`),
   /** Quelldatei aus dem Konzept-Verzeichnis via API-Proxy — null bei 404. */
-  konzeptDatei: (pfad: string) => reqText(`/api/konzept-datei?pfad=${encodeURIComponent(pfad)}`),
-  neu: async (data: { type: ObjektTyp; title: string; parent?: string | null; beschreibung?: string; data?: object }) => {
-    const o = await req<Objekt>('/api/objekte', { method: 'POST', body: JSON.stringify(data) })
+  konzeptDatei: (pfad: string, objektId: string) =>
+    reqText(`/api/konzept-datei?pfad=${encodeURIComponent(pfad)}&objekt_id=${encodeURIComponent(objektId)}`),
+  neu: async (data: { type: ObjektTyp; title: string; parent?: string | null; beschreibung?: string; data?: object }, workspaceId?: string) => {
+    const o = await req<Objekt>(`/api/objekte${workspaceId ? `?workspace_id=${workspaceId}` : ''}`, { method: 'POST', body: JSON.stringify(data) })
     collabSenden({ op: 'create', objekt: o })
     return o
   },
@@ -3241,6 +3249,71 @@ export const api = {
         custom_rules: customRules,
       }),
     }),
+
+  // ========================================= v009 DetailPanel-Datei-Upload (Links-Tab)
+  // Upload-Endpoints laufen über FormData + fetch direkt (Helpers unten in
+  // dateiUpload/dateiApiFetch) — req() erzwingt den JSON-Content-Type und
+  // würde die multipart-Boundary zerstören. objekt_id/workspace_id/
+  // virtual_path/sofort_analysieren als Query-Params, Datei als Body.
+
+  /** POST /api/files/upload — einzelne Datei am Objekt hochladen. */
+  fileUpload: (file: File, objektId: string, workspaceId: string,
+               virtualPath?: string, sofortAnalysieren = false) =>
+    dateiUpload<DateiEintrag>('/api/files/upload', file, objektId, workspaceId,
+                              virtualPath, sofortAnalysieren),
+
+  /** POST /api/files/upload-zip — ZIP/Archiv hochladen (Backend entpackt). */
+  fileUploadZip: (file: File, objektId: string, workspaceId: string,
+                  virtualPath?: string, sofortAnalysieren = false) =>
+    dateiUpload<DateiEintrag>('/api/files/upload-zip', file, objektId, workspaceId,
+                              virtualPath, sofortAnalysieren),
+
+  /** GET /api/files/list — hochgeladene Dateien des Objekts. Akzeptiert
+   *  Bare-Array oder {files:[...]} (je Backend-Version). */
+  fileList: async (objektId: string, workspaceId: string) => {
+    const params = new URLSearchParams({ objekt_id: objektId, workspace_id: workspaceId })
+    const j = await dateiApiFetch<DateiEintrag[] | { files?: DateiEintrag[] }>(
+      `/api/files/list?${params}`, 'GET')
+    return Array.isArray(j) ? j : j?.files ?? []
+  },
+
+  /** GET /api/files/view/{id} — Inhalt + Filename (Source-Code-Viewer). */
+  fileView: (fileId: string) =>
+    dateiApiFetch<DateiInhalt>(`/api/files/view/${encodeURIComponent(fileId)}`, 'GET'),
+
+  /** GET /api/files/download/{id} — Datei als Blob (Download-Anchor im Panel). */
+  fileDownload: async (fileId: string) => {
+    const r = await fetch(`/api/files/download/${encodeURIComponent(fileId)}`, {
+      headers: { ...authHeader() },
+    })
+    if (r.status === 401) {
+      clearAuthToken()
+      window.dispatchEvent(new Event('ki-auth-unauthorized'))
+    }
+    if (!r.ok) {
+      const text = await r.text().catch(() => r.statusText)
+      throw new Error(fehlermeldung(r.status, text))
+    }
+    return r.blob()
+  },
+
+  /** DELETE /api/files/{id} — Datei entfernen (toleranter leerer Body). */
+  fileDelete: (fileId: string) =>
+    dateiApiFetch<{ status?: string }>(`/api/files/${encodeURIComponent(fileId)}`, 'DELETE'),
+
+  /** POST /api/files/{id}/analyse — Einzelanalyse anstoßen. */
+  fileAnalyse: (fileId: string) =>
+    dateiApiFetch<DateiEintrag>(`/api/files/${encodeURIComponent(fileId)}/analyse`, 'POST'),
+
+  /** POST /api/files/analyse-batch — alle bereiten Dateien analysieren
+   *  (optional auf detected_type-Liste gefiltert). */
+  fileBatchAnalyse: (objektId: string, workspaceId: string, fileTypes?: string[]) =>
+    dateiApiFetch<BatchAnalyseAntwort>('/api/files/analyse-batch', 'POST', undefined,
+      JSON.stringify({ objekt_id: objektId, workspace_id: workspaceId, file_types: fileTypes })),
+
+  /** POST /api/files/{id}/cancel — laufende/queued Analyse abbrechen. */
+  fileCancel: (fileId: string) =>
+    dateiApiFetch<{ status?: string }>(`/api/files/${encodeURIComponent(fileId)}/cancel`, 'POST'),
 }
 
 // ============================================================ v008 Sidecar-Chat
@@ -3314,4 +3387,87 @@ export interface PublicCloneAntwort {
   bereits_vorhanden?: number
   source_workspace_id: string
   target_workspace_id: string
+}
+
+// ========================================= v009 DetailPanel-Datei-Upload (Links-Tab)
+// Typen + Helpers für die /api/files/*-Endpoints (Datei-Upload am Objekt mit
+// Analyse-Status-Verfolgung). Die api-Methoden stehen am Ende des api-Objekts.
+
+/** Ein Eintrag aus GET /api/files/list — eine am Objekt hochgeladene Datei. */
+export interface DateiEintrag {
+  id: string
+  filename: string
+  /** Originalgröße in Bytes. */
+  size_bytes: number
+  mime_type?: string | null
+  /** Vom Backend erkannter Typ (z.B. 'Natural Program', 'Quellcode'). */
+  detected_type?: string | null
+  /** Analyse-Fortschritt: bereit|queued|verarbeitung|fertig|fehler|abgebrochen. */
+  analyse_status?: string | null
+  virtual_path?: string | null
+  objekt_id?: string | null
+  created_at?: string | null
+  /** Fehlermeldung des Backends bei analyse_status = 'fehler'. */
+  error?: string | null
+}
+
+/** Antwort von GET /api/files/view/{id} — Source-Code-Viewer (read-only). */
+export interface DateiInhalt {
+  filename: string
+  content: string
+}
+
+/** Antwort von POST /api/files/analyse-batch. */
+export interface BatchAnalyseAntwort {
+  status?: string
+  /** Anzahl der in die Warteschlange gestellten Dateien. */
+  queued?: number
+  uebersprungen?: number
+}
+
+/** fetch für die /api/files/*-Endpoints: Auth-Header, 401-Cleanup, kompakte
+ *  Fehlermeldung, toleranter JSON-Lesezugriff (204/leerer Body → {}). Die
+ *  Toleranz brauchts, weil DELETE/Batch-Endpoints teils leer antworten und
+ *  req() in dem Fall bei r.json() werfen würde. */
+async function dateiApiFetch<T>(
+  pfad: string,
+  methode: 'GET' | 'POST' | 'DELETE',
+  form?: FormData,
+  jsonBody?: string,
+): Promise<T> {
+  const headers: Record<string, string> = { ...authHeader() }
+  if (jsonBody !== undefined) headers['Content-Type'] = 'application/json'
+  const r = await fetch(pfad, { method: methode, body: form ?? jsonBody, headers })
+  // Gleicher 401-Interceptor wie req(): ungültiger Token → Login erzwingen.
+  if (r.status === 401 && !pfad.startsWith('/api/auth/')) {
+    clearAuthToken()
+    window.dispatchEvent(new Event('ki-auth-unauthorized'))
+  }
+  if (!r.ok) {
+    const text = await r.text().catch(() => r.statusText)
+    throw new Error(fehlermeldung(r.status, text))
+  }
+  if (r.status === 204) return {} as T
+  const text = await r.text().catch(() => '')
+  if (!text.trim()) return {} as T
+  try { return JSON.parse(text) as T } catch { return {} as T }
+}
+
+/** FormData-Upload gegen /api/files/upload(+ -zip). KEIN Content-Type setzen —
+ *  der Browser schreibt die multipart-Boundary selbst (siehe chatUpload).
+ *  Objekt/Workspace/Flag/VirtualPath als Query-Params, Datei als Body. */
+async function dateiUpload<T>(
+  endpoint: '/api/files/upload' | '/api/files/upload-zip',
+  file: File, objektId: string, workspaceId: string,
+  virtualPath?: string, sofortAnalysieren = false,
+): Promise<T> {
+  const form = new FormData()
+  form.append('file', file)
+  const params = new URLSearchParams({
+    objekt_id: objektId,
+    workspace_id: workspaceId,
+    sofort_analysieren: String(sofortAnalysieren),
+  })
+  if (virtualPath) params.set('virtual_path', virtualPath)
+  return dateiApiFetch<T>(`${endpoint}?${params}`, 'POST', form)
 }

@@ -312,6 +312,12 @@ def _domain_stub(ctx: dict) -> str:
         "    def __init__(self, repo):",
         "        self.repo = repo",
         "",
+        "    async def ausfuehren(self, payload):",
+        '        """Generic use-case dispatch (v009 template pattern)."""',
+        "        if hasattr(payload, 'name'):",
+        '            return {"ok": True, "name": payload.name}',
+        '        return {"ok": True, "repo": type(self.repo).__name__}',
+        "",
     ]
     for action in ctx["actions"]:
         if action["entity"]:

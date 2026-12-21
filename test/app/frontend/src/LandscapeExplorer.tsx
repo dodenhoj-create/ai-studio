@@ -47,9 +47,11 @@ const MAX_SICHTBAR = 1200
 
 const KNOTEN_HOEHE = 34
 
-/** Knotenbreite abhängig vom Namen (Dagre braucht eine feste Box). */
+/** Knotenbreite abhängig vom Namen (Dagre braucht eine feste Box).
+ *  Basis-Offset 70 für Chevron + Icon + Handles + Padding; 7.5 px/Zeichen;
+ *  min 180 (kurze Namen), max 420 (sehr lange Namen — Rest via Tooltip). */
 function knotenBreite(name: string): number {
-  return Math.min(320, Math.max(150, 44 + name.length * 7.2))
+  return Math.min(420, Math.max(180, 70 + name.length * 7.5))
 }
 
 /** Icon je node_type (Anforderung: 🟦 App, 🧩 ITC, 🟧 IF, 🏢 Provider, 💼 BC, 💡 idee). */
@@ -292,6 +294,7 @@ function BaumNode({ data, selected }: NodeProps<LandFlowNode>) {
       </span>
       <span style={{ flexShrink: 0 }}>{knotenIcon(k.node_type, data.ideenPfad)}</span>
       <span
+        title={k.name}
         style={{
           flex: 1, overflow: 'hidden', textOverflow: 'ellipsis',
           whiteSpace: 'nowrap',
@@ -373,12 +376,12 @@ function LandscapeFlow({ workspaceId, onNodeClick }: Props) {
       .then(d => {
         if (!ok) return
         setDaten(d)
-        // Startzustand: Wurzel + ALLE Business Capabilities aufgeklappt
-        // (Applications sichtbar, aber selbst zugeklappt); '💡
-        // Entwicklungsideen' und '🔄 Prozesse' starten zugeklappt (große Bäume).
+        // Startzustand: Wurzel + ALLE direkten Kinder aufgeklappt (BCs,
+        // 💡 Entwicklungsideen, 🔄 Prozesse) — Enkel bleiben zugeklappt.
+        // Vorher wurden idee-root/process-root übersprungen, was bei
+        // Workspace mit hauptsächlich Ideen nur 2 sichtbare Knoten ergab.
         const init = new Set<string>([d.wurzel.id])
         d.wurzel.children.forEach(k1 => {
-          if (k1.node_type === 'idee-root' || k1.node_type === 'process-root') return
           if (k1.has_children) init.add(k1.id)
         })
         setAuf(init)
@@ -583,8 +586,8 @@ function LandscapeFlow({ workspaceId, onNodeClick }: Props) {
     if (fitWunschRef.current > fitErledigtRef.current) {
       fitErledigtRef.current = fitWunschRef.current
       const timer = window.setTimeout(() => {
-        void fitView({ padding: 0.2, duration: 300, maxZoom: 1.2 })
-      }, 60)
+        void fitView({ padding: 0.2, duration: 300, maxZoom: 1.2, minZoom: 0.3 })
+      }, 100)
       return () => {
         cancelAnimationFrame(raf)
         window.clearTimeout(timer)
@@ -666,13 +669,13 @@ function LandscapeFlow({ workspaceId, onNodeClick }: Props) {
               `${daten.stats.applications} Apps · ${daten.stats.it_components} ITC · ` +
               `${daten.stats.interfaces} Interfaces · ${daten.stats.providers} Provider · ` +
               `${daten.stats.processes ?? 0} Prozesse · ` +
-              `${daten.stats.ideas} Ideen`
+              `${daten.stats.ideas} Ideen · ∑ ${daten.anzahl} Objekte`
             : 'Lade Baum…'}
           {/* Dogfood F4: Kürzungs-Hinweis, wenn das Layout gecappt ist. */}
           {layout && layout.sichtbar < layout.gesamt && (
             <span
               data-testid="landscape-gekuerzt"
-              title="Baum gekürzt für Performance: max. 50 Kinder pro Node, max. 1200 sichtbare Knoten. Suche/Drill-down zeigt gezielt Treffer."
+              title={`Baum gekürzt für Performance: max. ${KINDER_SICHTBAR_MAX} Kinder pro Node, max. ${MAX_SICHTBAR} sichtbare Knoten. Suche/Drill-down zeigt gezielt Treffer.\n\n${layout.gesamt} Knoten gesamt = ${daten?.anzahl ?? '?'} Objekte + Workspace-Root und Kategorieknoten (💡 Entwicklungsideen, 🔄 Prozesse).`}
               style={{
                 color: '#f59e0b', fontSize: 11, marginLeft: 8,
                 border: '1px solid #f59e0b', borderRadius: 4, padding: '1px 6px',
@@ -744,19 +747,19 @@ function LandscapeFlow({ workspaceId, onNodeClick }: Props) {
         ))}
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
           <span style={{ width: 10, height: 10, borderRadius: 2, background: '#22c55e', display: 'inline-block' }} />
-          active · <span style={{ width: 10, height: 10, borderRadius: 2, background: '#3b82f6', display: 'inline-block' }} /> plan
+          aktiv · <span style={{ width: 10, height: 10, borderRadius: 2, background: '#3b82f6', display: 'inline-block' }} /> Planung
         </span>
         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }} title="Health-Status (60s-Refresh, Applications mit health_check_url)">
           <span style={{ fontSize: 9 }}>Health:</span>
           <span style={{ color: '#22c55e', fontWeight: 700 }}>✓</span> gesund
           <span style={{ color: '#eab308', fontWeight: 700 }}>⚠</span> eingeschränkt
-          <span style={{ color: '#ef4444', fontWeight: 700 }}>✕</span> down
+          <span style={{ color: '#ef4444', fontWeight: 700 }}>✕</span> offline
         </span>
       </div>
 
       {lade && (
         <div style={{ padding: 40, textAlign: 'center', color: '#6b7280', fontSize: 14 }}>
-          Lade Landscape…
+          Lade Landschaft…
         </div>
       )}
       {fehler && (
@@ -794,7 +797,7 @@ function LandscapeFlow({ workspaceId, onNodeClick }: Props) {
           >
             <Background color="#2a2e35" gap={18} />
             <Controls />
-            {minimap && (
+            {minimap && layout && layout.sichtbar >= 10 && (
               <MiniMap
                 pannable
                 zoomable

@@ -28,15 +28,15 @@ export type TopNavItem =
 export const TOP_NAV_META: Record<TopNavItem, { icon: string; label: string; hash: string }> = {
   chat: { icon: '💬', label: 'Chat', hash: '#/chat' },
   dashboards: { icon: '📊', label: 'Dashboards', hash: '#/dashboards' },
-  inventory: { icon: '📋', label: 'Inventory', hash: '#/inventory' },
+  inventory: { icon: '📋', label: 'Inventar', hash: '#/inventory' },
   'ipd-projekte': { icon: '🏗️', label: 'IPD-Projekte', hash: '#/projekte' },
   processes: { icon: '🔄', label: 'Prozesse', hash: '#/processes' },
-  landscape: { icon: '🌳', label: 'Landscape', hash: '#/landscape' },
+  landscape: { icon: '🌳', label: 'Landschaft', hash: '#/landscape' },
   reports: { icon: '📈', label: 'Reports', hash: '#/reports' },
   diagrams: { icon: '📉', label: 'Diagrams', hash: '#/diagrams' },
   compliance: { icon: '🛡️', label: 'Compliance', hash: '#/compliance' },
   'ai-studio': { icon: '⚡', label: 'AI Studio', hash: '#/ai-studio' },
-  more: { icon: '🧭', label: 'More', hash: '#/more/todos' },
+  more: { icon: '🧭', label: 'Mehr', hash: '#/more/todos' },
 }
 
 // More-Dropdown: Sub-Module
@@ -147,7 +147,12 @@ export default function TopNav({ aktiv, onNavigate, workspaceId, onOeffnenNode, 
         flexShrink: 0,
       }}
     >
-      <style>{`.top-nav::-webkit-scrollbar { display: none; }`}</style>
+      <style>{`
+        .top-nav::-webkit-scrollbar { display: none; }
+        .top-nav-icon { filter: grayscale(1) opacity(0.9); }
+        .top-nav-item:hover .top-nav-icon { filter: grayscale(1) opacity(1); }
+        .top-nav-item[aria-current="true"] .top-nav-icon { filter: grayscale(0) opacity(1); }
+      `}</style>
 
       {navItems.map((item) => {
         const meta = TOP_NAV_META[item]
@@ -291,7 +296,7 @@ export default function TopNav({ aktiv, onNavigate, workspaceId, onOeffnenNode, 
             whiteSpace: 'nowrap',
           }}
         >
-          <span>{TOP_NAV_META.more.icon}</span>
+          <span className="top-nav-icon">{TOP_NAV_META.more.icon}</span>
           {!isMobile && <span>{TOP_NAV_META.more.label}</span>}
           {!isMobile && <span style={{ fontSize: 8, color: '#9aa0a6' }}>{moreOffen ? '▲' : '▼'}</span>}
         </button>
@@ -307,7 +312,7 @@ export default function TopNav({ aktiv, onNavigate, workspaceId, onOeffnenNode, 
             <div style={{
               fontSize: 10, color: '#6b7280', padding: '6px 12px 2px',
               textTransform: 'uppercase', letterSpacing: 0.5,
-            }}>More Module</div>
+            }}>Weitere Module</div>
             {MORE_MODULES.map(m => (
               <button
                 key={m.key}

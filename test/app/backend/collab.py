@@ -377,7 +377,7 @@ async def _user_aus_request(ws: WebSocket) -> dict | None:
     # id=None signalisiert collab_websocket, den Sync UNGEFILTERT zu laden —
     # ein 'dev-<name>' User hat keinerlei Projekte und würde sonst eine
     # leere wurzeln-Liste bekommen (test_collab.py läuft im Dev-Modus).
-    if not auth.lade_users():
+    if auth.dev_modus_aktiv():
         name = ws.query_params.get("user") or f"anonym-{uuid.uuid4().hex[:4]}"
         return {"id": None, "name": name, "farbe": user_farbe(name)}
 

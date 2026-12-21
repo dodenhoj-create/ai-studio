@@ -487,7 +487,7 @@ function ChatView({ aktiv }: { aktiv: boolean }) {
   // ---------------------------------------------------------------- Render
   return (
     <div style={{
-      flex: 1, display: 'flex', minHeight: 0, minWidth: 0,
+      flex: 1, display: 'flex', minHeight: 0, minWidth: 0, height: '100%',
       background: '#0d0f13', fontFamily: 'system-ui, sans-serif', overflow: 'hidden',
     }}>
       {/* Linke Seitenleiste: Chat-Historie (§2.3) */}
@@ -591,7 +591,7 @@ function ChatView({ aktiv }: { aktiv: boolean }) {
           borderTop: '1px solid #2a2e35', padding: '8px 10px',
           fontSize: 11, color: '#6b7280',
         }}>
-          📦 Public Vorlagen: Workspace-Switcher oben rechts
+          📦 Vorlagen im Workspace-Switcher (oben rechts)
         </div>
       </div>
 
@@ -686,7 +686,8 @@ function ChatView({ aktiv }: { aktiv: boolean }) {
             <button
               type="button"
               data-testid="chat-upload-btn"
-              title="Datei anhängen (PDF, DOCX, SQL, .accdb, Binaries …)"
+              title="Datei hochladen (PDF, DOCX, SQL, .accdb, Binaries …)"
+              aria-label="Datei hochladen"
               onClick={() => fileRef.current?.click()}
               style={{
                 width: 34, height: 34, borderRadius: 8, border: '1px solid #343941',
@@ -720,7 +721,7 @@ function ChatView({ aktiv }: { aktiv: boolean }) {
               style={{
                 padding: '9px 16px', borderRadius: 10, border: 'none',
                 background: beschaeftigt || !eingabe.trim() ? '#2a2e35' : '#4c8bf5',
-                color: beschaeftigt || !eingabe.trim() ? '#6b7280' : '#fff',
+                color: beschaeftigt || !eingabe.trim() ? '#9aa0a6' : '#fff',
                 fontWeight: 600, fontSize: 13,
                 cursor: beschaeftigt ? 'wait' : 'pointer', flexShrink: 0,
               }}

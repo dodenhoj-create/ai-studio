@@ -62,6 +62,12 @@ class TestExtrahiereComObjekte:
         pfad = temp_dir / "test.accdb"
         pfad.write_bytes(b"\x00\x01fake")
 
+        # jetdb-Pfad (Primary) überspringen — wir testen den COM-Fallback.
+        import backend.extrahiere_access_jetdb as _jetdb
+        monkeypatch.setattr(_jetdb, "extrahiere_alles",
+                            lambda *a, **kw: (_ for _ in ()).throw(
+                                ImportError("jetdb mock-disabled for test")))
+
         # pywin32 im venv nicht installiert — Mock-Modul einsetzen, damit der
         # Availability-Check in _extrahiere_com_objekte_lokal durchgeht.
         import types
@@ -119,6 +125,12 @@ class TestExtrahiereComObjekte:
     def test_com_ungueltiges_json_liefert_none(self, temp_dir, monkeypatch):
         pfad = temp_dir / "test.accdb"
         pfad.write_bytes(b"\x00\x01fake")
+
+        # jetdb-Pfad überspringen — wir testen den COM-Fallback.
+        import backend.extrahiere_access_jetdb as _jetdb
+        monkeypatch.setattr(_jetdb, "extrahiere_alles",
+                            lambda *a, **kw: (_ for _ in ()).throw(
+                                ImportError("jetdb mock-disabled for test")))
 
         mock_result = MagicMock()
         mock_result.stdout = "kein json"

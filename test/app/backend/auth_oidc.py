@@ -289,6 +289,7 @@ async def session_user(request: Request) -> dict | None:
         "rolle": sess.get("rolle", "viewer"),
         "auth_source": "oidc_bff",
         "idm_sid": sess.get("idm_sid", ""),
+        "token": sess.get("studio_token", ""),
     }
 
 
@@ -453,6 +454,7 @@ async def oidc_callback(request: Request, code: str, state: str,
         "access_token": access_token,
         "refresh_token": refresh_token,
         "id_token": id_token,
+        "studio_token": mapped.get("token", ""),
         "iat": str(int(time.time())),
     }
     await redis_client.hset(f"studio_sess:{studio_session_id}", mapping=sess_mapping)
@@ -473,7 +475,7 @@ async def oidc_callback(request: Request, code: str, state: str,
 
 
 async def _primares_workspace(user: dict) -> str:
-    """Erster Workspace des Users (Memberships, PG-Spur) — Fallback 'ahd-prod'
+    """Erster Workspace des Users (Memberships, PG-Spur) — Fallback 'default-prod'
     bzw. Root (dann waehlt das Frontend den Default)."""
     if auth._pg_aktiv():
         try:
@@ -485,7 +487,7 @@ async def _primares_workspace(user: dict) -> str:
                     return str(ws)
         except Exception as error:  # noqa: BLE001 — best-effort
             logger.debug("Primarer Workspace nicht ermittelbar: %s", error)
-    return os.environ.get("OIDC_DEFAULT_WORKSPACE", "ahd-prod")
+    return os.environ.get("OIDC_DEFAULT_WORKSPACE", "default-prod")
 
 
 @router.get("/bff")
@@ -494,11 +496,21 @@ async def oidc_bff_me(request: Request):
 
     Bewusst /api/auth/bff (nicht /me): GET /api/auth/me ist bereits die
     bestehende HS256-Pruefung (auth.py) und darf nicht geschattet werden.
+
+    v009: inkl. Workspaces (wie authMe) — der Workspace-Switcher im
+    UserMenu braucht die Liste, um den WORKSPACE-Block zu rendern.
     """
     user = await session_user(request)
     if user is None:
         raise HTTPException(401, "keine gueltige OIDC-Session")
-    return {"user": user, "authentication": "oidc_bff"}
+    # Workspaces laden (best-effort, wie auth_middleware.get_current_user).
+    try:
+        from . import auth as _auth, database as _db
+        if _auth._pg_aktiv() and isinstance(user.get("id"), str) and len(user["id"]) >= 32:
+            user["workspaces"] = await _db.workspace_memberships_eines_users(user["id"])
+    except Exception:  # noqa: BLE001 — best-effort
+        user["workspaces"] = []
+    return {"user": user, "authentication": "oidc_bff", "token": user.pop("token", "")}
 
 
 @router.api_route("/logout", methods=["GET", "POST"])

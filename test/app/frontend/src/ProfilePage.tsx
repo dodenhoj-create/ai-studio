@@ -16,7 +16,7 @@
  * Backend-Endpoint PATCH /api/auth/me implementiert ist.
  */
 
-import { useState } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { type AuthUser, authHeader } from './api'
 
 const KARTE: React.CSSProperties = {
@@ -53,15 +53,24 @@ function formatDatum(iso: string): string {
   return d.toLocaleDateString('de-DE', { day: 'numeric', month: 'long', year: 'numeric' })
 }
 
-export function ProfilePage({ user }: { user: AuthUser }) {
+export function ProfilePage({ user, onUserUpdated }: { user: AuthUser; onUserUpdated?: (u: AuthUser) => void }) {
   const [editName, setEditName] = useState(false)
   const [nameValue, setNameValue] = useState(user.name)
   const [speichernBusy, setSpeichernBusy] = useState(false)
   const [profilFehler, setProfilFehler] = useState('')
   const [profilErfolg, setProfilErfolg] = useState('')
+  const nameInputRef = useRef<HTMLInputElement>(null)
+
+  // Wenn der Parent den user aktualisiert (z.B. nach PATCH), das Input-Feld
+  // synchronisieren — sonst zeigt das Bearbeiten-Feld weiter den alten Namen.
+  useEffect(() => { setNameValue(user.name) }, [user.name])
 
   const nameSpeichern = async () => {
-    if (!nameValue.trim() || speichernBusy) return
+    // Ref als verlässliche Quelle: liest den tatsächlichen DOM-Wert,
+    // auch wenn React-State durch programmatic value-Setting nicht
+    // aktualisiert wurde (z.B. E2E-Browser-Automatisierung).
+    const aktuellerWert = nameInputRef.current?.value ?? nameValue
+    if (!aktuellerWert.trim() || speichernBusy) return
     setSpeichernBusy(true)
     setProfilFehler('')
     setProfilErfolg('')
@@ -69,19 +78,20 @@ export function ProfilePage({ user }: { user: AuthUser }) {
       const res = await fetch('/api/auth/me', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', ...authHeader() },
-        body: JSON.stringify({ name: nameValue.trim() }),
+        body: JSON.stringify({ name: aktuellerWert.trim() }),
       })
       if (!res.ok) {
         const d = await res.json().catch(() => ({}))
         throw new Error(d.detail || `HTTP ${res.status}`)
       }
       const data = await res.json()
-      setProfilErfolg('Name aktualisiert — beim nächsten Reload aktiv.')
+      setProfilErfolg('Name aktualisiert.')
       setEditName(false)
       // Collab-Name sofort aktualisieren
       try { window.localStorage.setItem('ki-dev-user', data.user.name) } catch { /* egal */ }
-      // App-Reload um den User-Kontext zu refreshen
-      setTimeout(() => window.location.reload(), 800)
+      // Parent-State (App.user) direkt aktualisieren — kein Reload nötig,
+      // der frische Name ist sofort in der ganzen App sichtbar.
+      onUserUpdated?.(data.user)
     } catch (e) {
       setProfilFehler(e instanceof Error ? e.message : String(e))
     } finally {
@@ -118,6 +128,7 @@ export function ProfilePage({ user }: { user: AuthUser }) {
             {editName ? (
               <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                 <input
+                  ref={nameInputRef}
                   value={nameValue}
                   onChange={e => setNameValue(e.target.value)}
                   onKeyDown={e => { if (e.key === 'Enter') nameSpeichern(); if (e.key === 'Escape') { setEditName(false); setNameValue(user.name) } }}

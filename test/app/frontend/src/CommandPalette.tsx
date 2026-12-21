@@ -49,7 +49,7 @@ interface PaletteAktion {
 
 /** Quick Actions ("> ..." Prefix, §9.2). */
 const QUICK_ACTIONS: PaletteAktion[] = [
-  { id: 'new-app', titel: 'new app - Neuen Fact Sheet anlegen (Inventory)', icon: '🟦', hash: '#/inventory', keyword: 'new app' },
+  { id: 'new-app', titel: 'new app - Neues Objekt anlegen (Inventar)', icon: '🟦', hash: '#/inventory', keyword: 'new app' },
   { id: 'approve-seal', titel: 'approve seal - Quality-Seal-Verwaltung', icon: '✅', hash: '#/inventory', keyword: 'approve seal' },
   { id: 'blast-radius', titel: 'blast radius - Abhaengigkeits-Analyse', icon: '💥', hash: '#/diagrams', keyword: 'blast radius' },
   { id: 'switch-to-studio', titel: 'switch to studio - KI-Studio oeffnen', icon: '⚡', hash: '#', keyword: 'switch to studio' },

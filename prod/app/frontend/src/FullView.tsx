@@ -570,11 +570,11 @@ export default function FullView({ nodeId, workspaceId, offen, onSchliessen, onB
             onClick={(e) => e.stopPropagation()}
           >
             <div style={{ fontSize: 15, fontWeight: 700, color: '#e8eaed', marginBottom: 8 }}>
-              Fact Sheet „{node.name}" wirklich löschen?
+              Objekt „{node.name}" wirklich löschen?
             </div>
             <div style={{ fontSize: 12, color: '#9aa0a6', lineHeight: 1.5, marginBottom: 16 }}>
-              Das Fact Sheet wird entfernt (Soft-Delete) und verschwindet aus dem
-              Inventory. Beziehungen zu anderen Fact Sheets werden mitgelöscht.
+              Das Objekt wird entfernt (Soft-Delete) und verschwindet aus dem
+              Inventory. Beziehungen zu anderen Objekten werden mitgelöscht.
             </div>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
               <button
@@ -600,7 +600,7 @@ export default function FullView({ nodeId, workspaceId, offen, onSchliessen, onB
                   try {
                     await api.eamNodeLoeschen(node.id, workspaceId)
                     setLoeschDialog(false)
-                    setToast({ text: `Fact Sheet „${node.name}" gelöscht`, art: 'ok' })
+                    setToast({ text: `Objekt „${node.name}" gelöscht`, art: 'ok' })
                     onGeloescht?.(node.id)
                     // Drawer nach kurzer Toast-Sichtbarkeit schließen.
                     setTimeout(() => onSchliessen(), 1200)
@@ -837,7 +837,7 @@ export default function FullView({ nodeId, workspaceId, offen, onSchliessen, onB
               type="button"
               data-testid="fullview-delete-btn"
               onClick={() => setLoeschDialog(true)}
-              title="Fact Sheet löschen (Soft-Delete, kann via Admin wiederhergestellt werden)"
+              title="Objekt löschen (Soft-Delete, kann via Admin wiederhergestellt werden)"
               style={{
                 fontSize: 10,
                 color: '#f87171',

@@ -86,7 +86,7 @@ def sende_mail(to: str, subject: str, body: str,
 
 
 def sende_verifizierungs_mail(to: str, name: str, verify_token: str,
-                              base_url: str = "https://ki-entwicklung.julyve.de") -> str:
+                              base_url: str = os.environ.get("AISTUDIO_PUBLIC_URL", "https://aistudio.julyve.de")) -> str:
     """Verifizierungs-Email mit Link verschicken."""
     link = f"{base_url}/verify?token={verify_token}"
     subject = "Julyve AI Studio: Bitte best\u00e4tige deine E-Mail-Adresse"

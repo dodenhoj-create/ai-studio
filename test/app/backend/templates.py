@@ -115,7 +115,13 @@ def lade(template_id: str) -> dict:
     roh.setdefault("beschreibung", "")
     roh.setdefault("version", 1)
     roh.setdefault("typen", [])
-    roh["objekte"] = roh.get("objekte") or []
+    # Template-Format: "objekte" (Liste) oder "baum" (Dict oder Liste).
+    # Beide Formate unterstützen, da ältere Templates "objekte" nutzen,
+    # neuere "baum" als verschachtelten Wurzelknoten.
+    objekte = roh.get("objekte") or roh.get("baum")
+    if isinstance(objekte, dict):
+        objekte = [objekte]
+    roh["objekte"] = objekte or []
     roh["anzahl_objekte"] = _pruefe_baum(roh["objekte"])
     return roh
 

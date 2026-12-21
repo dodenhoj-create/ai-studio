@@ -4,7 +4,7 @@
 // Commercial use: 0.5% of annual IT OpEx. Contact: info@julyve.de
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { api, istComposeCode as istComposeCodeFn, istQueued, istStale, istValidiert, prozessEbeneVon, staleGrund, STATUS_FARBE, testErgebnis, TYP_HINWEIS, TYP_ICON, TYP_LABEL, validierungsFehler, istDeployt, deployPort, deployHealth, istPubliziert, publishImage, istEamTyp, type BaumNode, type ChatNachricht, type ETValidierungAntwort, type Link, type LinkTyp, type Objekt, type SnapshotMeta, type Status, type VersionMeta } from './api'
+import { api, istComposeCode as istComposeCodeFn, istQueued, istStale, istValidiert, prozessEbeneVon, staleGrund, STATUS_FARBE, testErgebnis, TYP_HINWEIS, TYP_ICON, TYP_LABEL, validierungsFehler, istDeployt, deployPort, deployHealth, istPubliziert, publishImage, istEamTyp, type BaumNode, type ChatNachricht, type DateiEintrag, type DateiInhalt, type ETValidierungAntwort, type Link, type LinkTyp, type Objekt, type SnapshotMeta, type Status, type VersionMeta } from './api'
 import EntscheidungstabelleEditor from './EntscheidungstabelleEditor'
 import EntscheidungstabelleZusammenfassung from './EntscheidungstabelleZusammenfassung'
 
@@ -62,6 +62,65 @@ export function normalisiereLinks(links: unknown): Link[] {
 
 const STATUS_LISTE: Status[] = ['entwurf', 'verfeinert', 'generiert', 'verifiziert']
 
+// --------------------------- Datei-Upload (Links-Tab unten, v009) Konstanten
+
+/** Erlaubte Endungen für den DetailPanel-Upload: Natural (v009 Kapitel 14a)
+ *  plus die bekannten Import-Typen (Spiegel von ImportDialog.ERLAUBTE_ENDUNGEN,
+ *  das dort nicht exportiert ist). */
+const DATEI_UPLOAD_ENDUNGEN = [
+  // Natural
+  '.nsp', '.nsm', '.nsa', '.nsd', '.nsl', '.nsh', '.nat',
+  // Primär
+  '.accdb', '.mdb', '.zip', '.tar', '.tar.gz', '.tgz', '.tar.bz2', '.tbz2', '.gz',
+  '.py', '.js', '.ts', '.bas', '.java', '.cs', '.go', '.rb',
+  '.exe', '.dll', '.asar', '.so', '.dylib', '.har',
+  // Sekundär
+  '.sql', '.csv', '.txt', '.json', '.md', '.xml',
+  '.xlsm', '.xlsx', '.xls', '.docx', '.doc', '.pdf',
+  '.png', '.jpg', '.jpeg', '.webp',
+]
+
+/** Analyse-Status-Badges (v009): bereit=grau, queued=gelb, verarbeitung=blau,
+ *  fertig=grün, fehler=rot, abgebrochen=orange. */
+const STATUS_BADGE_DATEIEN: Record<string, { bg: string; fg: string }> = {
+  bereit: { bg: '#353b45', fg: '#9aa0a6' },
+  queued: { bg: 'rgba(251,191,36,0.15)', fg: '#fbbf24' },
+  verarbeitung: { bg: 'rgba(76,139,245,0.18)', fg: '#7aa7f7' },
+  fertig: { bg: 'rgba(52,211,153,0.15)', fg: '#34d399' },
+  fehler: { bg: 'rgba(248,113,113,0.15)', fg: '#f87171' },
+  abgebrochen: { bg: 'rgba(251,146,60,0.15)', fg: '#fb923c' },
+}
+
+/** Mini-Button für die Datei-Zeilen (Analysieren/Ansehen/Download/Löschen). */
+const DATEI_BTN_MINI: React.CSSProperties = {
+  background: 'transparent', border: '1px solid #3d4249', color: '#9aa0a6',
+  borderRadius: 4, cursor: 'pointer', fontSize: 11, padding: '2px 7px',
+  whiteSpace: 'nowrap',
+}
+
+/** Aktive Workspace-ID aus dem localStorage (gleicher Key wie App/TopNav/
+ *  WorkspaceSettings — ki-dev-active-workspace). */
+function dateiWsId(): string {
+  try { return window.localStorage.getItem('ki-dev-active-workspace') || '' } catch { return '' }
+}
+
+/** Größe kompakt: B → KB (≥1024) → MB (≥1 MiB). */
+function dateiGroesse(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`
+  return `${bytes} B`
+}
+
+/** Batch-Übersicht (ab 20 Dateien): Einträge nach detected_type gruppieren. */
+function dateiBatchGruppen(dateien: DateiEintrag[]): Map<string, number> {
+  const gruppen = new Map<string, number>()
+  for (const d of dateien) {
+    const typ = d.detected_type || 'Sonstiges'
+    gruppen.set(typ, (gruppen.get(typ) ?? 0) + 1)
+  }
+  return gruppen
+}
+
 // Einfaches Zeilen-Rendering für Chat-Nachrichten (Codeblöcke + Text)
 function Nachricht({ m }: { m: ChatNachricht }) {
   const teile = m.text.split(/```/)
@@ -85,7 +144,7 @@ export default function DetailPanel({ objekt, aktualisiert, onAddChild, onTempla
   const [chat, setChat] = useState<ChatNachricht[]>([])
   const [eingabe, setEingabe] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
-  const [tab, setTab] = useState<'inhalt' | 'chat' | 'daten' | 'links' | 'rendering'>('inhalt')
+  const [tab, setTab] = useState<'inhalt' | 'uebersicht' | 'chat' | 'daten' | 'links'>('inhalt')
   const [linkZiel, setLinkZiel] = useState('')
   const [linkBusy, setLinkBusy] = useState(false)
   const [linkTyp, setLinkTyp] = useState<LinkTyp>('verweis')
@@ -125,7 +184,8 @@ export default function DetailPanel({ objekt, aktualisiert, onAddChild, onTempla
   // Alle Objekte flach laden (Link-Auswahlliste, auch außerhalb des Teilbaums)
   useEffect(() => {
     let abbruch = false
-    void api.alleObjekte()
+    const wsId = window.localStorage.getItem('ki-dev-active-workspace') || undefined
+    void api.alleObjekte(wsId)
       .then(o => { if (!abbruch) setAlleFlach(o) })
       .catch(() => { /* Fallback: Baum-Objekte */ })
     return () => { abbruch = true }
@@ -152,7 +212,7 @@ export default function DetailPanel({ objekt, aktualisiert, onAddChild, onTempla
         if (!abbruch) setErsetztAusgehend(aus)
       } catch { if (!abbruch) setErsetztAusgehend([]) }
       try {
-        const alle = await api.alleObjekte()
+        const alle = await api.alleObjekte(window.localStorage.getItem('ki-dev-active-workspace') || undefined)
         const ein: Link[] = []
         for (const o of alle) {
           if (o.id === id) continue
@@ -196,7 +256,8 @@ export default function DetailPanel({ objekt, aktualisiert, onAddChild, onTempla
   const oeffneQuelldatei = async (pfad: string) => {
     try {
       setQuelldateiBusy(pfad)
-      const text = await api.konzeptDatei(pfad)
+      if (!objekt) return
+      const text = await api.konzeptDatei(pfad, objekt.id)
       if (text === null) {
         onToast?.(`Quelldatei nicht gefunden: ${pfad}`, 'fehler')
         return
@@ -212,10 +273,10 @@ export default function DetailPanel({ objekt, aktualisiert, onAddChild, onTempla
     }
   }
 
-  // Mobile: Panel füllt die Breite; Desktop: fixe 430px wie bisher.
+  // Mobile: Panel füllt die Breite; Desktop: fixe 480px (breiter für mehr Lesekomfort).
   const breiteStil: React.CSSProperties = mobile
     ? { width: '100%', minWidth: 0, height: '100%', borderLeft: 'none' }
-    : { width: 430, minWidth: 430, borderLeft: '1px solid #2a2e35' }
+    : { width: 480, minWidth: 480, borderLeft: '1px solid #2a2e35' }
 
   // Versionen (§14) + ET-Validierung (§10.3): State-Blöcke. Hooks MÜSSEN vor
   // dem Early-Return (!objekt) laufen — sonst React-Fehler #310
@@ -232,6 +293,121 @@ export default function DetailPanel({ objekt, aktualisiert, onAddChild, onTempla
   const [snapsBusyId, setSnapsBusyId] = useState<string | null>(null)
   const [etValidOffen, setEtValidOffen] = useState(false)
   const [etValid, setEtValid] = useState<ETValidierungAntwort | null>(null)
+
+  // Datei-Upload (v009, Links-Tab unten): Liste + Upload-Status + Source-Viewer.
+  // Hooks MÜSSEN vor dem Early-Return stehen (React #310, siehe oben).
+  const [dateien, setDateien] = useState<DateiEintrag[]>([])
+  const [dateiLaden, setDateiLaden] = useState(false)
+  const [dateiBusy, setDateiBusy] = useState<string | null>(null)
+  const [sofortAnalyse, setSofortAnalyse] = useState(false)
+  const [dateiViewer, setDateiViewer] = useState<DateiInhalt | null>(null)
+  const dateiFormRef = useRef<HTMLInputElement>(null)
+
+  /** Datei-Liste des Objekts neu laden (GET /api/files/list + aktiver Workspace). */
+  const ladeDateien = useCallback(async (id: string) => {
+    setDateiLaden(true)
+    try { setDateien(await api.fileList(id, dateiWsId())) }
+    catch { setDateien([]) }
+    finally { setDateiLaden(false) }
+  }, [])
+
+  // Liste beim Mount und nach jedem Objekt-Wechsel frisch laden.
+  useEffect(() => {
+    if (objekt) void ladeDateien(objekt.id)
+    else setDateien([])
+  }, [objekt?.id, ladeDateien, objekt])
+
+  /** Ausgewählte Dateien hochladen (sequenziell, danach Liste frisch). */
+  const dateienHochladen = async (auswahl: FileList | null) => {
+    const liste = Array.from(auswahl ?? [])
+    if (!objekt || liste.length === 0) return
+    setDateiBusy('upload')
+    try {
+      let fehler = 0
+      for (const f of liste) {
+        try {
+          await api.fileUpload(f, objekt.id, dateiWsId(), undefined, sofortAnalyse)
+        } catch { fehler++ }
+      }
+      if (fehler > 0) {
+        onToast?.(`Upload: ${liste.length - fehler} ok · ${fehler} fehlgeschlagen`, 'fehler')
+      } else {
+        onToast?.(`${liste.length} Datei(en) hochgeladen`, 'ok')
+      }
+      await ladeDateien(objekt.id)
+    } finally {
+      setDateiBusy(null)
+    }
+  }
+
+  const dateiAnalysieren = async (d: DateiEintrag) => {
+    if (!objekt) return
+    setDateiBusy(d.id)
+    try {
+      await api.fileAnalyse(d.id)
+      onToast?.(`Analyse gestartet: ${d.filename}`, 'info')
+      await ladeDateien(objekt.id)
+    } catch (e) { onToast?.(`Analyse-Fehler: ${e instanceof Error ? e.message : String(e)}`, 'fehler') }
+    finally { setDateiBusy(null) }
+  }
+
+  const dateiAbbrechen = async (d: DateiEintrag) => {
+    if (!objekt) return
+    setDateiBusy(d.id)
+    try {
+      await api.fileCancel(d.id)
+      await ladeDateien(objekt.id)
+    } catch (e) { onToast?.(`Abbrechen-Fehler: ${e instanceof Error ? e.message : String(e)}`, 'fehler') }
+    finally { setDateiBusy(null) }
+  }
+
+  const dateiAnsehen = async (d: DateiEintrag) => {
+    setDateiBusy(d.id)
+    try {
+      const inhalt = await api.fileView(d.id)
+      setDateiViewer({ filename: inhalt.filename || d.filename, content: inhalt.content ?? '' })
+    } catch (e) { onToast?.(`Ansehen fehlgeschlagen: ${e instanceof Error ? e.message : String(e)}`, 'fehler') }
+    finally { setDateiBusy(null) }
+  }
+
+  const dateiHerunterladen = async (d: DateiEintrag) => {
+    setDateiBusy(d.id)
+    try {
+      const blob = await api.fileDownload(d.id)
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = d.filename || 'datei'
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      setTimeout(() => URL.revokeObjectURL(url), 60_000)
+    } catch (e) { onToast?.(`Download-Fehler: ${e instanceof Error ? e.message : String(e)}`, 'fehler') }
+    finally { setDateiBusy(null) }
+  }
+
+  const dateiLoeschen = async (d: DateiEintrag) => {
+    if (!objekt) return
+    setDateiBusy(d.id)
+    try {
+      await api.fileDelete(d.id)
+      onToast?.(`Gelöscht: ${d.filename}`, 'info')
+      await ladeDateien(objekt.id)
+    } catch (e) { onToast?.(`Löschen fehlgeschlagen: ${e instanceof Error ? e.message : String(e)}`, 'fehler') }
+    finally { setDateiBusy(null) }
+  }
+
+  /** Batch-Analyse aller bereit-stehenden Dateien (/api/files/analyse-batch). */
+  const dateiBatchAnalysieren = async () => {
+    if (!objekt) return
+    setDateiBusy('batch')
+    try {
+      const r = await api.fileBatchAnalyse(objekt.id, dateiWsId())
+      onToast?.(`Batch-Analyse gestartet (${r.queued ?? 0} in Warteschlange)`, 'info')
+      await ladeDateien(objekt.id)
+    } catch (e) { onToast?.(`Batch-Fehler: ${e instanceof Error ? e.message : String(e)}`, 'fehler') }
+    finally { setDateiBusy(null) }
+  }
 
   if (!objekt) {
     return (
@@ -1161,8 +1337,9 @@ export default function DetailPanel({ objekt, aktualisiert, onAddChild, onTempla
       {/* Tabs: Inhalt / AI-Chat / Daten / Links (+ Rendering, nur wenn
           renderung.md Inhalt liefert — voller Konzept-Kreislauf) */}
       <div className="detail-tabs" style={{ display: 'flex', borderBottom: '1px solid #2a2e35', flexShrink: 0 }}>
-        {([...(['inhalt', 'chat', 'daten', 'links'] as const),
-           ...(renderungText ? ['rendering' as const] : [])]).map(t => (
+        {((['inhalt', 'uebersicht', 'chat', 'daten', 'links'] as const)
+           .filter(t => t !== 'uebersicht' || renderungText !== null)
+        ).map(t => (
           <div key={t} onClick={() => setTab(t)} data-testid={`tab-${t}`}
             style={{
               padding: '8px 14px', fontSize: 13, cursor: 'pointer', whiteSpace: 'nowrap',
@@ -1170,9 +1347,9 @@ export default function DetailPanel({ objekt, aktualisiert, onAddChild, onTempla
               color: tab === t ? '#e8eaed' : '#9aa0a6',
             }}>
             {t === 'inhalt' ? 'Beschreibung'
+              : t === 'uebersicht' ? '📄 Übersicht'
               : t === 'chat' ? `💬 Chat${chat.length ? ` (${chat.length})` : ''}`
-              : t === 'daten' ? 'Daten (JSON)'
-              : t === 'rendering' ? '📄 Rendering'
+              : t === 'daten' ? 'JSON'
               : `🔗 Links${links.length ? ` (${links.length})` : ''}`}
           </div>
         ))}
@@ -1336,11 +1513,11 @@ export default function DetailPanel({ objekt, aktualisiert, onAddChild, onTempla
             )}
           </>
         )}
-        {/* Rendering-Tab (voller Konzept-Kreislauf): renderung.md als Text.
+        {/* Übersicht-Tab (voller Konzept-Kreislauf): renderung.md als Text.
             Der Tab existiert nur, wenn der Endpoint Inhalt liefert — bei 404
             oder leerem Text fehlt er komplett. */}
-        {tab === 'rendering' && renderungText && (
-          <div data-testid="rendering-inhalt">
+        {tab === 'uebersicht' && renderungText && (
+          <div data-testid="uebersicht-inhalt">
             <pre style={{
               color: '#c7d0dd', fontSize: 12.5, lineHeight: 1.55, margin: 0,
               whiteSpace: 'pre-wrap', wordBreak: 'break-word',
@@ -1602,6 +1779,230 @@ export default function DetailPanel({ objekt, aktualisiert, onAddChild, onTempla
                       </button>
                     ))}
                   </div>
+                </div>
+              </div>
+            )}
+
+            {/* Datei-Upload (v009): Quelldateien direkt am Objekt hochladen,
+                Analyse-Status verfolgen, Source-Code ansehen. Bewusst UNTER der
+                Quelldateien-Box (data.source_files bleibt unverändert).
+                Dark-Theme: bg #1b1e25 · Border #2a2e35 · Text #e8eaed
+                · Akzent #4c8bf5. */}
+            <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid #2a2e35' }}>
+              <div data-testid="upload-box" style={{
+                background: '#1b1e25', border: '1px solid #2a2e35',
+                borderRadius: 6, padding: '10px 12px',
+              }}>
+                <div style={{
+                  fontSize: 11, color: '#4c8bf5', fontWeight: 600,
+                  marginBottom: 8, textTransform: 'uppercase', letterSpacing: 0.5,
+                }}>📋 Dateien</div>
+
+                {/* Upload-Zeile: Button (verstecktes File-Input) + Sofort-Analyse-Box */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 8 }}>
+                  <button
+                    data-testid="datei-upload-button"
+                    onClick={() => dateiFormRef.current?.click()}
+                    disabled={dateiBusy !== null}
+                    style={{
+                      ...btnStyle,
+                      background: '#4c8bf5', border: '1px solid #4c8bf5',
+                      color: '#fff', fontWeight: 600,
+                      opacity: dateiBusy !== null ? 0.6 : 1,
+                      cursor: dateiBusy !== null ? 'wait' : 'pointer',
+                    }}
+                  >{dateiBusy === 'upload' ? '⏳ Ladet hoch…' : '⬆ Dateien hochladen'}</button>
+                  <label style={{
+                    display: 'flex', alignItems: 'center', gap: 5,
+                    fontSize: 12, color: '#9aa0a6', cursor: 'pointer',
+                  }}>
+                    <input
+                      type="checkbox"
+                      data-testid="datei-sofort-analyse"
+                      checked={sofortAnalyse}
+                      onChange={e => setSofortAnalyse(e.target.checked)}
+                    />
+                    Sofort analysieren
+                  </label>
+                  <span style={{ fontSize: 11, color: '#6b7280' }}>
+                    Natural (.nsp, .nsm, .nsa, .nsd, .nsl, .nsh) + Code, Docs, Daten
+                  </span>
+                  <input
+                    ref={dateiFormRef}
+                    type="file"
+                    multiple
+                    accept={DATEI_UPLOAD_ENDUNGEN.join(',')}
+                    style={{ display: 'none' }}
+                    onChange={e => { void dateienHochladen(e.target.files); e.target.value = '' }}
+                  />
+                </div>
+
+                {/* Batch-Übersicht ab 20 Dateien: nach detected_type gruppiert,
+                    plus Sammel-Aktion „Alle bereiten analysieren“. */}
+                {dateien.length >= 20 && (
+                  <div data-testid="datei-batch" style={{
+                    border: '1px solid #2a2e35', borderRadius: 6,
+                    background: '#22262e', padding: '8px 10px', marginBottom: 8,
+                  }}>
+                    <div style={{ fontSize: 11, color: '#6b7280', marginBottom: 6 }}>
+                      Batch-Übersicht · {dateien.length} Dateien nach Typ:
+                    </div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                      {[...dateiBatchGruppen(dateien).entries()]
+                        .sort((a, b) => a[0].localeCompare(b[0]))
+                        .map(([typ, n]) => (
+                          <span key={typ} style={{
+                            fontSize: 11, color: '#4c8bf5',
+                            background: 'rgba(76,139,245,0.12)',
+                            border: '1px solid rgba(76,139,245,0.3)',
+                            borderRadius: 4, padding: '2px 7px',
+                          }}>{typ}: {n}</span>
+                        ))}
+                      <button
+                        data-testid="datei-batch-analysieren"
+                        onClick={() => void dateiBatchAnalysieren()}
+                        disabled={dateiBusy !== null}
+                        style={{
+                          ...DATEI_BTN_MINI, color: '#4c8bf5',
+                          borderColor: 'rgba(76,139,245,0.5)', marginLeft: 'auto',
+                        }}
+                      >▶ Alle bereiten analysieren</button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Datei-Liste: Name + erkannter Typ + Größe + Status-Badge +
+                    Zeilen-Aktionen (Analysieren nur bei bereit/fehler). */}
+                {dateiLaden ? (
+                  <div style={{ color: '#6b7280', fontSize: 12 }}>Lade Dateien…</div>
+                ) : dateien.length === 0 ? (
+                  <div data-testid="dateien-leer" style={{ color: '#6b7280', fontSize: 12 }}>
+                    Noch keine Dateien hochgeladen.
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    {dateien.map(d => {
+                      const badge = STATUS_BADGE_DATEIEN[d.analyse_status ?? 'bereit']
+                        ?? STATUS_BADGE_DATEIEN.bereit
+                      const kannAnalysieren = d.analyse_status == null
+                        || d.analyse_status === ''
+                        || d.analyse_status === 'bereit'
+                        || d.analyse_status === 'fehler'
+                      const laeuft = d.analyse_status === 'queued'
+                        || d.analyse_status === 'verarbeitung'
+                      return (
+                        <div key={d.id} data-testid={`datei-zeile-${d.id}`} style={{
+                          display: 'flex', alignItems: 'center', gap: 8,
+                          background: '#22262e', border: '1px solid #2a2e35',
+                          borderRadius: 6, padding: '6px 9px', fontSize: 12,
+                        }}>
+                          <span title={d.filename} style={{
+                            flex: '1 1 auto', minWidth: 0, color: '#e8eaed',
+                            overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                          }}>{d.filename}</span>
+                          {d.detected_type && (
+                            <span style={{ color: '#4c8bf5', fontSize: 11, whiteSpace: 'nowrap' }}>
+                              {d.detected_type}
+                            </span>
+                          )}
+                          <span style={{ color: '#6b7280', fontSize: 11, whiteSpace: 'nowrap' }}>
+                            {dateiGroesse(d.size_bytes)}
+                          </span>
+                          <span data-testid={`datei-status-${d.id}`} style={{
+                            fontSize: 10, padding: '1px 7px', borderRadius: 999,
+                            border: '1px solid currentColor', whiteSpace: 'nowrap',
+                            color: badge.fg, background: badge.bg,
+                          }}>{d.analyse_status || 'bereit'}</span>
+                          {kannAnalysieren && (
+                            <button
+                              onClick={() => void dateiAnalysieren(d)}
+                              disabled={dateiBusy !== null}
+                              title="Analyse starten"
+                              style={DATEI_BTN_MINI}
+                            >▶ Analysieren</button>
+                          )}
+                          {laeuft && (
+                            <button
+                              onClick={() => void dateiAbbrechen(d)}
+                              disabled={dateiBusy !== null}
+                              title="Analyse abbrechen"
+                              style={DATEI_BTN_MINI}
+                            >■ Abbrechen</button>
+                          )}
+                          <button
+                            onClick={() => void dateiAnsehen(d)}
+                            disabled={dateiBusy !== null}
+                            title="Im Source-Code-Viewer ansehen"
+                            style={DATEI_BTN_MINI}
+                          >Ansehen</button>
+                          <button
+                            onClick={() => void dateiHerunterladen(d)}
+                            disabled={dateiBusy !== null}
+                            title="Datei herunterladen"
+                            style={DATEI_BTN_MINI}
+                          >Download</button>
+                          <button
+                            onClick={() => void dateiLoeschen(d)}
+                            disabled={dateiBusy !== null}
+                            title="Datei löschen"
+                            style={{ ...DATEI_BTN_MINI, color: '#f87171', borderColor: 'rgba(248,113,113,0.4)' }}
+                          >Löschen</button>
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Source-Code-Viewer (v009): Inhalt via GET /api/files/view/{id},
+                read-only im <pre>, dunkel. position:fixed → Position im JSX egal. */}
+            {dateiViewer && (
+              <div
+                onClick={() => setDateiViewer(null)}
+                style={{
+                  position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.55)',
+                  display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  zIndex: 1000,
+                }}
+              >
+                <div
+                  data-testid="datei-viewer"
+                  onClick={e => e.stopPropagation()}
+                  style={{
+                    background: '#1b1e25', border: '1px solid #2a2e35',
+                    borderRadius: 10, padding: 14,
+                    width: '82%', maxWidth: 920, maxHeight: '80vh',
+                    display: 'flex', flexDirection: 'column',
+                  }}
+                >
+                  <div style={{
+                    display: 'flex', justifyContent: 'space-between',
+                    alignItems: 'center', marginBottom: 10, gap: 8,
+                  }}>
+                    <span style={{
+                      color: '#e8eaed', fontWeight: 600, fontSize: 13,
+                      overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                    }}>📄 {dateiViewer.filename}</span>
+                    <button
+                      data-testid="datei-viewer-schliessen"
+                      onClick={() => setDateiViewer(null)}
+                      style={{
+                        background: 'transparent', border: 'none', color: '#9aa0a6',
+                        cursor: 'pointer', fontSize: 18, padding: 0, flexShrink: 0,
+                      }}
+                    >✕</button>
+                  </div>
+                  <pre
+                    data-testid="datei-viewer-inhalt"
+                    style={{
+                      flex: 1, overflow: 'auto', margin: 0, textAlign: 'left',
+                      background: '#111318', border: '1px solid #2a2e35',
+                      borderRadius: 6, padding: 10, fontSize: 12, lineHeight: 1.5,
+                      color: '#e8eaed', whiteSpace: 'pre-wrap', wordBreak: 'break-word',
+                      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                    }}
+                  >{dateiViewer.content}</pre>
                 </div>
               </div>
             )}

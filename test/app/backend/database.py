@@ -590,6 +590,16 @@ async def init_enterprise_meta() -> None:
             logger.warning("Invite-Migration 0024 teilweise fehlgeschlagen: "
                            "%s — Workspace-Invite-Lifecycle ggf. "
                            "eingeschränkt.", e)
+    # Konzept v009 Kapitel 14a (AD-v009-07): File-Storage fuer RE-Upload.
+    # Migration 0025 — file_storage-Tabelle pro Workspace-Schema.
+    # Idempotent, best-effort (analog 0024).
+    _FILE_STORAGE_SQL = _SQL_DIR / "0025_file_storage.sql"
+    if _FILE_STORAGE_SQL.is_file():
+        try:
+            await pool.execute(_FILE_STORAGE_SQL.read_text(encoding="utf-8"))
+        except Exception as e:  # noqa: BLE001 — wie 0024
+            logger.warning("File-Storage-Migration 0025 teilweise fehlgeschlagen: "
+                           "%s — file_storage ggf. nicht bereit.", e)
     _meta_schema_bereit = True
     logger.info("Multi-Tenant Meta-Schema geprueft/erstellt "
                 "(workspaces, memberships, api_keys, RLS FORCE, "
@@ -780,6 +790,34 @@ async def workspace_erstellen(
         "credits_total": credits_total,
         "credits_remaining": credits_total,
     }
+
+
+async def workspace_free_credits_freischalten(owner_user_id: str) -> int:
+    """Free-Kontingent nach E-Mail-Verifizierung freischalten.
+
+    Missbrauchsschutz (Konzept v010 §18.11 C.3): Workspaces unverifizierter
+    Self-Registrations werden mit credits_total/credits_remaining = 0 und
+    settings.free_credits_pending = <Kontingent> angelegt. Hier wird das
+    Kontingent einmalig gutgeschrieben (Marker wird entfernt → idempotent).
+    Rueckgabe: Anzahl freigeschalteter Workspaces.
+    """
+    con = await _meta_conn()
+    try:
+        rows = await con.fetch(
+            """
+            UPDATE julyve_enterprise.workspaces
+               SET credits_total = (settings->>'free_credits_pending')::integer,
+                   credits_remaining = (settings->>'free_credits_pending')::integer,
+                   settings = settings - 'free_credits_pending',
+                   updated_at = now()
+             WHERE owner_user_id = $1
+               AND settings ? 'free_credits_pending'
+            RETURNING id
+            """,
+            owner_user_id)
+        return len(rows)
+    finally:
+        await con.close()
 
 
 async def workspace_membership_holen(

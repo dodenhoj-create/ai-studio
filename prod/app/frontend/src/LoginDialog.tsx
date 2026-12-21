@@ -13,7 +13,7 @@
 // sofort ein JWT (direkter Login). Nur im echten Mail-Flow erscheint der
 // "Bitte prüfe dein Postfach"-Screen; dann gilt /verify?token=....
 
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api, setAuthToken } from './api'
 import { setzeCollabUserName } from './collab'
 
@@ -26,6 +26,19 @@ export default function LoginDialog({ onLogin }: { onLogin: () => void }) {
   const [password, setPassword] = useState('')
   const [fehler, setFehler] = useState('')
   const [busy, setBusy] = useState(false)
+
+  // Missbrauchsschutz (Self-Registration): Honeypot-Feld (fuer Menschen
+  // unsichtbar), Zeitpunkt des Formular-Oeffnens und optionales Captcha
+  // (nur wenn der Server captcha_enabled=true meldet).
+  const [honeypot, setHoneypot] = useState('')
+  const formStartedAt = useRef<number>(Date.now())
+  const [captchaAktiv, setCaptchaAktiv] = useState(false)
+  useEffect(() => {
+    if (tab === 'register') formStartedAt.current = Date.now()
+  }, [tab])
+  useEffect(() => {
+    api.authConfig().then(c => setCaptchaAktiv(!!c.captcha_enabled)).catch(() => { /* egal */ })
+  }, [])
 
   // Nach Registrierung: "Bitte prüfe dein Postfach"-Screen
   const [pendingVerify, setPendingVerify] = useState<string | null>(null)
@@ -46,7 +59,17 @@ export default function LoginDialog({ onLogin }: { onLogin: () => void }) {
         // SOFORT ein Token mit — der Account ist ohne Mail-Klick aktiv.
         // Der alte Code warf das Token weg und zeigte immer den
         // "Verifizierungs-Mail"-Screen → widersprüchliches UI (Testbericht B5).
-        const antwort = await api.authRegister(name.trim(), email.trim(), password)
+        let altcha: string | undefined
+        if (captchaAktiv) {
+          // Widget/Loeser nur laden, wenn der Server das Captcha verlangt.
+          const { loesCaptcha } = await import('./captcha')
+          altcha = await loesCaptcha()
+        }
+        const antwort = await api.authRegister(name.trim(), email.trim(), password, {
+          website: honeypot,
+          form_started_at: formStartedAt.current,
+          altcha,
+        })
         if (antwort?.token) {
           // Auto-Verify-Fall: Token setzen + direkt einloggen.
           setAuthToken(antwort.token)
@@ -189,6 +212,27 @@ export default function LoginDialog({ onLogin }: { onLogin: () => void }) {
               data-testid="login-email"
             />
           </div>
+          {tab === 'register' && (
+            // Honeypot: nicht sichtbar (0x0, ausserhalb), nicht per Tab
+            // erreichbar, fuer Screenreader versteckt. Menschen lassen ihn
+            // leer; Bots, die alle Felder fuellen, werden serverseitig
+            // (neutral) abgewiesen.
+            <div aria-hidden="true" style={{
+              position: 'absolute', left: -10000, top: 'auto', width: 0, height: 0,
+              overflow: 'hidden', opacity: 0, pointerEvents: 'none',
+            }}>
+              <input
+                type="text"
+                name="website"
+                tabIndex={-1}
+                autoComplete="off"
+                value={honeypot}
+                onChange={e => setHoneypot(e.target.value)}
+                style={{ width: 0, height: 0, padding: 0, border: 0 }}
+                data-testid="register-website"
+              />
+            </div>
+          )}
           <div style={{ marginBottom: 20 }}>
             <label style={{ fontSize: 12, color: '#9aa0a6', display: 'block', marginBottom: 4 }}>
               Passwort

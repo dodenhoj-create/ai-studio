@@ -782,6 +782,34 @@ async def workspace_erstellen(
     }
 
 
+async def workspace_free_credits_freischalten(owner_user_id: str) -> int:
+    """Free-Kontingent nach E-Mail-Verifizierung freischalten.
+
+    Missbrauchsschutz (Konzept v010 §18.11 C.3): Workspaces unverifizierter
+    Self-Registrations werden mit credits_total/credits_remaining = 0 und
+    settings.free_credits_pending = <Kontingent> angelegt. Hier wird das
+    Kontingent einmalig gutgeschrieben (Marker wird entfernt → idempotent).
+    Rueckgabe: Anzahl freigeschalteter Workspaces.
+    """
+    con = await _meta_conn()
+    try:
+        rows = await con.fetch(
+            """
+            UPDATE julyve_enterprise.workspaces
+               SET credits_total = (settings->>'free_credits_pending')::integer,
+                   credits_remaining = (settings->>'free_credits_pending')::integer,
+                   settings = settings - 'free_credits_pending',
+                   updated_at = now()
+             WHERE owner_user_id = $1
+               AND settings ? 'free_credits_pending'
+            RETURNING id
+            """,
+            owner_user_id)
+        return len(rows)
+    finally:
+        await con.close()
+
+
 async def workspace_membership_holen(
     workspace_id: str, user_id: str,
 ) -> dict | None:

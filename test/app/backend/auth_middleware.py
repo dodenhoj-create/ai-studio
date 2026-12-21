@@ -71,7 +71,7 @@ class AuthEnforcementMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
         # Dev-Modus: keine User registriert -> kein Auth erzwungen
         # (PG-Spur: lade_users() → lade_users_cache(); JSON-Spur: Live-Leser)
-        if not auth.lade_users():
+        if auth.dev_modus_aktiv():
             return await call_next(request)
         # Konzept v009 Kapitel 16 (BFF-Session): Ohne Bearer-Credential
         # fuehrt der aistudio_session-Cookie in die OIDC-BFF-Session — der
@@ -136,10 +136,9 @@ def rolle_aus_membership(membership_role: str | None, fallback: str) -> str:
     return fallback
 
 
-async def get_current_user(
-    credentials: HTTPAuthorizationCredentials | None = Depends(security),
-    request: Request = None,
-) -> dict:
+async def _aktueller_user(credentials: HTTPAuthorizationCredentials | None,
+                          request: Request | None = None,
+                          verify_pflicht: bool = True) -> dict:
     """Dependency: aktueller User aus JWT ODER API-Key (Phase 2, Task 2.2).
 
     Konzept v009 Kapitel 16 (Task 2.3, Dual-Stack): Wird kein Bearer
@@ -162,15 +161,17 @@ async def get_current_user(
     agentic (is_agent=True → Zero-Trust-Gate, Argon-Fix #5).
     """
     if credentials is None:
-        if not auth.lade_users():
-            # Dev-Modus: anonymer User, kompatibel zu bisherigem "user"-Default
-            return {"id": "user", "name": "user", "email": "",
-                    "rolle": "admin"}
-        # OIDC-BFF-Session (aistudio_session-Cookie -> Redis studio_sess:*)
+        # OIDC-BFF-Session zuerst prüfen (aistudio_session-Cookie -> Redis)
+        # — bevor Dev-Modus-Fallback greift. Sonst ist bei fehlenden users.json
+        # immer user_id="user" aktiv und BFF-User haben keinen Projekt-Zugriff.
         if request is not None:
             bff_user = await auth_oidc.session_user(request)
             if bff_user is not None:
                 return bff_user
+        if auth.dev_modus_aktiv():
+            # Dev-Modus: anonymer User, kompatibel zu bisherigem "user"-Default
+            return {"id": "user", "name": "user", "email": "",
+                    "rolle": "admin"}
         raise HTTPException(401, "Authorization-Header fehlt")
     token = credentials.credentials
     try:
@@ -207,6 +208,14 @@ async def get_current_user(
             user = idm_user
     except auth.AuthFehler as e:
         raise HTTPException(401, str(e))
+    # Missbrauchsschutz (v010 §18.11 C.3): Unverifizierte Accounts duerfen
+    # keine KI-/Fachfunktionen nutzen. NUR explizit verified=False blockt
+    # (IDM-/BFF-/API-Key-User ohne Feld bleiben unberuehrt); /api/auth/* bleibt
+    # erreichbar (Profil, Verifizierung).
+    if verify_pflicht and user.get("verified") is False and not (
+            request is not None
+            and request.url.path.startswith("/api/auth/")):
+        raise HTTPException(403, "Bitte E-Mail bestätigen")
     # Task 1.7: Memberships laden (best-effort — Fehler dürfen Requests
     # nicht killen; _set_rls_gucs fällt dann auf users.rolle zurück).
     if auth._pg_aktiv() and _ist_uuid(str(user.get("id", ""))):
@@ -217,6 +226,23 @@ async def get_current_user(
         except Exception:  # noqa: BLE001 — best-effort
             user["workspaces"] = []
     return user
+
+
+async def get_current_user(
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
+    request: Request = None,
+) -> dict:
+    """FastAPI-Dependency (siehe _aktueller_user). Unverifizierte Accounts
+    (verified=False) bekommen 403 \"Bitte E-Mail bestätigen\"."""
+    return await _aktueller_user(credentials, request, True)
+
+
+async def get_current_user_profil(
+    credentials: HTTPAuthorizationCredentials | None,
+) -> dict:
+    """Wie get_current_user, aber OHNE Verifizierungs-Pflicht — nur fuer die
+    /api/auth/me-Handler (Profil/Status eines noch unverifizierten Users)."""
+    return await _aktueller_user(credentials, None, False)
 
 
 # ---------------------------------------------------------------- MCP-Gate (Task 2.2)

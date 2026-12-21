@@ -47,6 +47,8 @@ ERLAUBTE_ENDUNGEN = {
     ".sql", ".bas",
     # Code
     ".py",
+    # Natural (v009 Kapitel 14a, AD-v009-07)
+    ".nsp", ".nsm", ".nsa", ".nsd", ".nsl", ".nsh",
     # Daten
     ".csv", ".txt", ".json", ".md",
     # Excel
@@ -99,6 +101,13 @@ INPUT_TYP_ENDUNGEN: dict[str, str] = {
     ".cs":   "source_code",
     ".go":   "source_code",
     ".rb":   "source_code",
+    # Natural (v009 Kapitel 14a)
+    ".nsp":  "natural_program",
+    ".nsm":  "natural_map",
+    ".nsa":  "natural_adapter",
+    ".nsd":  "natural_ddm",
+    ".nsl":  "natural_data_area",
+    ".nsh":  "natural_helproutine",
     # Sekundär: Spezifikation
     ".pdf":  "specification",
     ".docx": "specification",

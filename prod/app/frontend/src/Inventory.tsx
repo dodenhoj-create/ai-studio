@@ -11,6 +11,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useIsMobile } from './hooks'
 import {
   createColumnHelper,
   flexRender,
@@ -173,7 +174,7 @@ function SetYourRolePopover({ offen, onSchliessen, rolle, onRolleWaehlen }: {
       }}
     >
       <div style={{ fontSize: 13, fontWeight: 700, color: '#e8eaed', marginBottom: 8 }}>
-        Set Your Role
+        Rolle festlegen
       </div>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
         {OWNER_ROLLEN.map((r) => (
@@ -259,8 +260,8 @@ function DataQualityInsights({ offen, onSchliessen, items }: {
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
         <span style={{ fontSize: 18 }}>📊</span>
         <div>
-          <div style={{ fontSize: 13, fontWeight: 700, color: '#e8eaed' }}>Data Quality Insights</div>
-          <div style={{ fontSize: 11, color: '#9aa0a6' }}>{total} Fact Sheets geladen</div>
+          <div style={{ fontSize: 13, fontWeight: 700, color: '#e8eaed' }}>Datenqualität</div>
+          <div style={{ fontSize: 11, color: '#9aa0a6' }}>{total} Objekte geladen</div>
         </div>
       </div>
       <div style={{ display: 'flex', gap: 12, flex: 1 }}>
@@ -426,7 +427,7 @@ function NeuerFactSheetDialog({ offen, workspaceId, layerFokus, onErstellt, onAb
           maxHeight: '90vh', overflowY: 'auto',
         }}
       >
-        <h3 style={{ margin: '0 0 4px', fontSize: 16 }}>➕ New Fact Sheet</h3>
+        <h3 style={{ margin: '0 0 4px', fontSize: 16 }}>➕ Neues Objekt</h3>
         <div style={{ fontSize: 12, color: '#9aa0a6', marginBottom: 16 }}>
           {layer === 'LAYER_2_EXECUTION' ? 'Ebene 2 (Execution)' : layer === 'LAYER_0_INFRA' ? 'Ebene 0 (Infrastruktur)' : 'Ebene 1 (EAM)'} — Quality Seal startet als 📝 Draft
         </div>
@@ -470,7 +471,7 @@ function NeuerFactSheetDialog({ offen, workspaceId, layerFokus, onErstellt, onAb
             data-testid="new-fact-sheet-description"
             value={beschreibung}
             onChange={e => setBeschreibung(e.target.value)}
-            placeholder="Wozu dient dieses Fact Sheet?"
+            placeholder="Wozu dient dieses Objekt?"
             rows={3}
             style={{ ...inputStyle, resize: 'vertical' }}
           />
@@ -702,6 +703,8 @@ export default function Inventory({
   const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([])
   // Resizable Sidebar (mobile-friendly): Drag-Handle zwischen Filter und Tabelle.
   const [sidebarWidth, setSidebarWidth] = useState(260)
+  const isMobile = useIsMobile()
+  const [sidebarOffen, setSidebarOffen] = useState(false)
   // B4-Fix: Re-Query-Tick — der "Alle"-Reset-Chip feuert damit auch dann eine
   // frische Abfrage, wenn der Filter-State bereits leer war (sonst tut der
   // Chip optisch nichts, siehe Testbericht B4).
@@ -1244,7 +1247,7 @@ export default function Inventory({
   /** t_1231b786: Dialog-Save → Tabelle aktualisieren + Toast. */
   const factSheetErstellt = (node: EamNode) => {
     setDialogOffen(false)
-    zeigeToast(`Fact Sheet erstellt: ${node.name}`, 'ok')
+    zeigeToast(`Objekt erstellt: ${node.name}`, 'ok')
     // Liste neu laden (neuer Eintrag erscheint je nach Sortierung/Filter oben)
     void laden()
   }
@@ -1274,7 +1277,20 @@ export default function Inventory({
         }}
       >
         <span style={{ fontSize: 17, fontWeight: 700 }}>🌳 KI-Entwicklung</span>
-        <span style={{ fontSize: 12, color: '#6b7280' }}>EAM Inventory</span>
+        <span style={{ fontSize: 12, color: '#6b7280' }}>EAM-Inventar</span>
+        {isMobile && (
+          <button
+            type="button"
+            data-testid="mobile-filter-toggle"
+            onClick={() => setSidebarOffen(o => !o)}
+            style={{
+              background: sidebarOffen ? 'rgba(76,139,245,0.12)' : '#2a3b52',
+              border: '1px solid #3d5175', borderRadius: 6,
+              padding: '6px 10px', color: '#e8eaed', fontSize: 12,
+              cursor: 'pointer', fontFamily: 'system-ui, sans-serif',
+            }}
+          >🎛 Filter</button>
+        )}
         <span style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8 }}>
           <button
             type="button"
@@ -1291,7 +1307,7 @@ export default function Inventory({
               fontFamily: 'system-ui, sans-serif',
             }}
           >
-            {aktiveRolle ? `👤 ${aktiveRolle}` : '👤 Set Your Role'}
+            {aktiveRolle ? `👤 ${aktiveRolle}` : '👤 Rolle festlegen'}
           </button>
           <button
             type="button"
@@ -1309,7 +1325,7 @@ export default function Inventory({
               fontFamily: 'system-ui, sans-serif',
             }}
           >
-            + New Fact Sheet
+            + Neues Objekt
           </button>
         </span>
         <SetYourRolePopover
@@ -1408,7 +1424,7 @@ export default function Inventory({
             fontFamily: 'system-ui, sans-serif',
           }}
         >
-          📊 Data Quality
+          📊 Datenqualität
         </button>
 
         <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -1473,7 +1489,7 @@ export default function Inventory({
             <button
               type="button"
               data-testid="views-btn"
-              title="Views laden / speichern"
+              title="Ansichten laden / speichern"
               onClick={() => setViewMenuOffen(!viewMenuOffen)}
               style={{
                 background: viewMenuOffen ? 'rgba(76,139,245,0.12)' : '#23262c',
@@ -1486,7 +1502,7 @@ export default function Inventory({
                 fontFamily: 'system-ui, sans-serif',
               }}
             >
-              ☰ Views
+              ☰ Ansichten
             </button>
             <ViewMenu
               offen={viewMenuOffen}
@@ -1533,29 +1549,32 @@ export default function Inventory({
               fontFamily: 'system-ui, sans-serif',
             }}
           >
-            🔍 Search… <kbd style={{ fontSize: 10, color: '#6b7280' }}>Ctrl+Shift+K</kbd>
+            🔍 Suche… <kbd style={{ fontSize: 10, color: '#6b7280' }}>Ctrl+Shift+K</kbd>
           </button>
           <span data-testid="inventory-count" style={{ fontSize: 12, color: '#9aa0a6' }}>
-            {gefilterteItems.length} / {totalCount} Fact Sheets
+            {gefilterteItems.length} / {totalCount} Objekte
           </span>
         </div>
       </div>
 
       {/* Hauptbereich: Sidebar + Tabelle */}
       <div style={{ display: 'flex', flex: 1, minHeight: 0 }}>
-        <InventorySidebar
-          filter={filter}
-          width={sidebarWidth}
-          onFilterChange={(f) => {
-            // t_b3771271: Sidebar-Layer-Facet und Toolbar-Wechsler sind dieselbe
-            // Quelle (serverseitiger layer-Filter) — layerFokus mitführen.
-            setLayerFokus(f.layer ?? null)
-            setFilter(f)
-          }}
-          workspaceId={workspaceId}
-        />
+        {(!isMobile || sidebarOffen) && (
+          <InventorySidebar
+            filter={filter}
+            width={isMobile ? 240 : sidebarWidth}
+            onFilterChange={(f) => {
+              // t_b3771271: Sidebar-Layer-Facet und Toolbar-Wechsler sind dieselbe
+              // Quelle (serverseitiger layer-Filter) — layerFokus mitführen.
+              setLayerFokus(f.layer ?? null)
+              setFilter(f)
+            }}
+            workspaceId={workspaceId}
+          />
+        )}
 
-        {/* Resizable Drag-Handle — Sidebar Breite anpassbar (mobile-friendly) */}
+        {/* Resizable Drag-Handle — Sidebar Breite anpassbar (nur Desktop) */}
+        {!isMobile && (
         <div
           data-testid="sidebar-resize-handle"
           onMouseDown={(e) => {
@@ -1602,6 +1621,7 @@ export default function Inventory({
             touchAction: 'none',
           }}
         />
+        )}
 
         {/* Tabelle */}
         <div style={{ flex: 1, minWidth: 0, overflow: 'auto', padding: 12 }}>
@@ -1755,7 +1775,7 @@ export default function Inventory({
           )}
           {!loading && items.length === 0 && !fehler && (
             <div style={{ padding: 28, color: '#9aa0a6', fontSize: 14, textAlign: 'center' }}>
-              Keine Fact Sheets gefunden.
+              Keine Objekte gefunden.
             </div>
           )}
 
@@ -1888,7 +1908,7 @@ export default function Inventory({
               }}
               onMouseEnter={(e) => { e.currentTarget.style.background = '#23262c' }}
               onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent' }}
-            >💥 Open Blast Radius</button>
+            >💥 Blast Radius öffnen</button>
             <button
               type="button"
               onClick={() => {
@@ -1904,7 +1924,7 @@ export default function Inventory({
               }}
               onMouseEnter={(e) => { e.currentTarget.style.background = '#23262c' }}
               onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent' }}
-            >📋 Open Fact Sheet</button>
+            >📋 Objekt öffnen</button>
           </div>
         </>
       )}

@@ -7,7 +7,7 @@
  * Dashboards (Sprint 2.1) — LeanIX-Parität Dashboards.
  *
  * Route: #/dashboards. Unter-Tabs: All Dashboards | Predefined | User-Defined |
- * Shared with Me. Vordefinierte Dashboards (AHD Executive, GEHE Application &
+ * Shared with Me. Vordefinierte Dashboards (Konzern Executive, Firma-X Application &
  * Dataflow, CIO FinOps, EU AI Act & GRC, Architecture Board & AI Delivery)
  * als Bento-Grid mit Drag-&-Drop-Widgets: My To-Dos, Quality Seal Breakdown,
  * Lifecycle-Verteilung, Latest Updates, Quick Links.
@@ -458,7 +458,7 @@ function SealBreakdownWidget({ rows, total }: {
   /* Phase 2: Nested Donut statt CSS-Balken (Konzept §Phase 2.1). */
   return (
     <DonutWidget
-      titel="Fact Sheets"
+      titel="Objekte"
       testid="seal-breakdown-chart"
       data={rows.map(r => ({
         name: `${SEAL_ICON[r.state?.toUpperCase()] ?? '❓'} ${r.state}`,
@@ -729,7 +729,7 @@ function OwnerCoverageWidget({ data }: {
         {data.prozent}%
       </div>
       <div style={{ fontSize: 12, color: '#9aa0a6' }}>
-        {data.mit_owner} von {data.relevant} AI-Act-relevanten Fact Sheets mit Owner
+        {data.mit_owner} von {data.relevant} AI-Act-relevanten Objekte mit Owner
       </div>
       <div style={{ height: 6, background: '#23262c', borderRadius: 3, overflow: 'hidden' }}>
         <div style={{
@@ -1263,7 +1263,7 @@ export default function Dashboards({ workspaceId }: { workspaceId: string }) {
               fontSize: 11, color: '#4c8bf5', background: 'rgba(76,139,245,0.12)',
               border: '1px solid #4c8bf5', borderRadius: 4, padding: '2px 8px',
             }}>
-              {daten.kpis.total_nodes} Fact Sheets
+              {daten.kpis.total_nodes} Objekte
             </span>
             <span data-testid="dashboard-kpi-seals" style={{
               fontSize: 11, color: '#22c55e', background: 'rgba(34,197,94,0.12)',

@@ -404,7 +404,7 @@ export default function FullViewPage({ nodeId, workspaceId, herkunft = '' }: {
         display: 'flex', alignItems: 'center', justifyContent: 'center',
         width: '100%', height: '100%', background: '#14161a', color: '#9aa0a6',
         fontFamily: 'system-ui, sans-serif', fontSize: 14,
-      }}>Lade Fact Sheet…</div>
+      }}>Lade Objekt…</div>
     )
   }
 
@@ -643,7 +643,7 @@ export default function FullViewPage({ nodeId, workspaceId, herkunft = '' }: {
           data-testid="fullview-edit-btn"
           disabled={ownerSpeichere || feldSpeichere}
           onClick={editUmschalten}
-          title="Fact Sheet bearbeiten (Beschreibung, Criticality, KRITIS, AI Usage, RTO/RPO, Lifecycle, Compliance, Owner)"
+          title="Objekt bearbeiten (Beschreibung, Criticality, KRITIS, AI Usage, RTO/RPO, Lifecycle, Compliance, Owner)"
           style={{
             fontSize: 12, fontWeight: 700, color: editModus ? '#f59e0b' : '#4c8bf5',
             background: editModus ? 'rgba(245,158,11,.12)' : 'rgba(76,139,245,.12)',
@@ -1339,10 +1339,10 @@ export default function FullViewPage({ nodeId, workspaceId, herkunft = '' }: {
                       display: 'flex', flexDirection: 'column', gap: 4,
                     }}>
                       {r.change_type === 'INSERT' && (
-                        <div style={{ fontSize: 12, color: '#22c55e' }}>Fact Sheet angelegt.</div>
+                        <div style={{ fontSize: 12, color: '#22c55e' }}>Objekt angelegt.</div>
                       )}
                       {r.change_type === 'DELETE' && (
-                        <div style={{ fontSize: 12, color: '#ef4444' }}>Fact Sheet gelöscht (Soft-Delete).</div>
+                        <div style={{ fontSize: 12, color: '#ef4444' }}>Objekt gelöscht (Soft-Delete).</div>
                       )}
                       {patchFelder.map((p, i) => {
                         const sm = sauleMeta(p.saeule ?? '')

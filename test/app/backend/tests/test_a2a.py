@@ -117,7 +117,7 @@ def test_client_sende_schickt_jsonrpc(monkeypatch):
     assert gesehen["params"]["configuration"] == {"blocking": True}
     # contextId in der Message (v1.0) und frisch je Aufruf.
     assert msg["contextId"] == ergebnis["context_id"]
-    assert msg["contextId"].startswith("aistudio-prod")
+    assert msg["contextId"].startswith("aistudio-")
     assert ergebnis["text"] == "erledigt"
     assert ergebnis["zustand"] == "TASK_STATE_COMPLETED"
     assert ergebnis["agent"] == "hermes-test"

@@ -26,7 +26,7 @@ from . import (a2a_client, auth, auth_middleware, branching, chat, config,
                idm_sso,
                et_validierung, forum, generator, import_handler, llm, storage,
                stripe_webhook, snapshots, templates, token_tracker,
-               versionierung)
+               versionierung, file_storage)
 from .config import APP_DIR, LLM_BASE_URL, LLM_MODEL, LLM_PROVIDER
 from . import drift_detector
 from . import models as models
@@ -54,6 +54,9 @@ from . import queue
 # Konzept v009 Kapitel 16 (zentraler SSO-Session-Broker): OIDC Authorization-
 # Code-Flow mit BFF-Session statt lokale HS256-Login-Maske (Abschnitt 16.5.1).
 from . import auth_oidc
+
+# Missbrauchsschutz Self-Registration (Rate-Limit, Honeypot, Captcha-Schalter)
+from . import rate_limit
 
 # EAM Sprint 1.4: REST-API für julyve_enterprise (Inventory, Ownership, Quality Seal)
 from .routers import eam
@@ -520,6 +523,13 @@ class RegisterAnfrage(BaseModel):
     name: str
     email: str
     password: str
+    # Missbrauchsschutz (rate_limit.py): Honeypot-Feld (fuer Menschen
+    # unsichtbar, muss leer bleiben), Formular-Oeffnungszeit (ms, Client)
+    # und ALTCHA-Loesung (nur bei KI_CAPTCHA_ENABLED=true). Alle optional —
+    # API-Clients ohne diese Felder werden nicht blockiert.
+    website: str | None = None
+    form_started_at: int | None = None
+    altcha: str | None = None
 
 
 class LoginAnfrage(BaseModel):
@@ -527,22 +537,55 @@ class LoginAnfrage(BaseModel):
     password: str
 
 
+@app.get("/api/auth/config")
+async def get_auth_config():
+    """Oeffentliche Client-Konfiguration fuer Login-/Registrierungsformular
+    (kein Geheimnis): steuert, ob das Captcha-Widget geladen wird."""
+    return {"captcha_enabled": rate_limit.captcha_enabled()}
+
+
+@app.get("/api/auth/captcha-challenge")
+async def get_auth_captcha_challenge():
+    """ALTCHA-kompatible Proof-of-Work-Challenge (HMAC-signiert, 5 min gültig).
+    Nur bei KI_CAPTCHA_ENABLED=true; sonst 404."""
+    if not rate_limit.captcha_enabled():
+        raise HTTPException(404, "Captcha ist nicht aktiviert")
+    return rate_limit.captcha_challenge()
+
+
 @app.post("/api/auth/register", status_code=201)
-async def post_auth_register(anfrage: RegisterAnfrage):
-    """User registrieren (§19.1). Gibt {user, verify_token} zurück — KEIN JWT."""
+async def post_auth_register(anfrage: RegisterAnfrage, request: Request):
+    """User registrieren (§19.1). Gibt {user, verify_token} zurück — KEIN JWT.
+
+    Missbrauchsschutz (rate_limit.py): Rate-Limit je IP (429), Honeypot +
+    Mindestausfüllzeit (400, neutral), optional ALTCHA-Captcha (400)."""
+    await rate_limit.pruefe_register(request)
+    rate_limit.pruefe_honeypot(request, anfrage.website,
+                               anfrage.form_started_at)
+    await rate_limit.pruefe_captcha(request, anfrage.altcha)
     try:
-        return await auth.register(anfrage.name, anfrage.email, anfrage.password)
+        ergebnis = await auth.register(anfrage.name, anfrage.email,
+                                       anfrage.password)
     except auth.AuthFehler as e:
         raise HTTPException(422, str(e))
+    await rate_limit.zaehle_registrierung(request)
+    return ergebnis
 
 
 @app.post("/api/auth/login")
-async def post_auth_login(anfrage: LoginAnfrage):
-    """User einloggen (§19.1). Gibt {token, user} zurück."""
+async def post_auth_login(anfrage: LoginAnfrage, request: Request):
+    """User einloggen (§19.1). Gibt {token, user} zurück.
+
+    Nur Fehlversuche zählen (je IP und je IP+E-Mail); 429 bei Überschreitung,
+    erfolgreicher Login setzt den IP+Konto-Zähler zurück."""
+    await rate_limit.pruefe_login(request, anfrage.email)
     try:
-        return await auth.login(anfrage.email, anfrage.password)
+        ergebnis = await auth.login(anfrage.email, anfrage.password)
     except auth.AuthFehler as e:
+        await rate_limit.login_fehlversuch(request, anfrage.email)
         raise HTTPException(401, str(e))
+    await rate_limit.login_erfolg(request, anfrage.email)
+    return ergebnis
 
 
 @app.get("/api/auth/verify")
@@ -694,7 +737,7 @@ async def get_auth_me(credentials: auth_middleware.HTTPAuthorizationCredentials 
     if credentials is None:
         raise HTTPException(401, "Authorization-Header fehlt")
     try:
-        return {"user": await auth_middleware.get_current_user(credentials)}
+        return {"user": await auth_middleware.get_current_user_profil(credentials)}
     except auth.AuthFehler as e:
         raise HTTPException(401, str(e))
 
@@ -735,7 +778,7 @@ async def patch_auth_me(
     if credentials is None:
         raise HTTPException(401, "Authorization-Header fehlt")
     try:
-        user = await auth_middleware.get_current_user(credentials)
+        user = await auth_middleware.get_current_user_profil(credentials)
     except auth.AuthFehler as e:
         raise HTTPException(401, str(e))
 
@@ -835,8 +878,8 @@ async def _assert_user_verwaltung(aktuer_user: dict, ziel_user_id: str) -> None:
       Self-Service-Account-Löschung ist der eigentliche Betroffenheitsfall).
     Dev-Modus (id='user') → erlaubt (Test-Kompatibilität wie get_current_user).
     """
-    if not auth.lade_users():
-        return  # Dev-Modus: keine User registriert
+    if auth.dev_modus_aktiv():
+        return  # Dev-Modus: nur mit KI_DEV_MODE=true
     if str(aktuer_user.get("id")) == "user":
         return
     if str(aktuer_user.get("id")) == str(ziel_user_id):
@@ -883,6 +926,81 @@ async def delete_auth_user(
         "user_id": user_id,
         "vorher": {"name": vorher.get("name"), "email": vorher.get("email")},
         "audit": f"User {vorher.get('name')} anonymized by {aktueller.get('id')}",
+    }
+
+
+# Fix #4 (Konzept §19.9): Self-Service User-Löschung — der eingeloggte User
+# löscht seinen eigenen Account. Anders als der Admin-Endpunkt oben
+# (anonymisiert nur), löscht dieser Endpunkt auch die Workspaces und
+# Memberships des Users und entfernt ihn aus beiden Tabellen.
+@app.delete("/api/auth/user", status_code=200)
+async def delete_self_user(
+    bestaetigung: str = "",
+    aktueller: dict = Depends(auth_middleware.get_current_user),
+):
+    """Eigenen Account löschen (Self-Service, DSGVO).
+
+    Ablauf (atomar via DB-Transaktionen wo möglich):
+      1. default_workspace_id = NULL (FKConstraint users_default_ws_fk)
+      2. Memberships des Users in allen Workspaces löschen
+      3. Workspaces des Users: Schema DROP CASCADE + Registry-Row löschen
+      4. User aus aistudio_*.users und julyve_enterprise.users löschen
+    """
+    user_id = str(aktueller.get("id") or "")
+    if not user_id or user_id == "user":
+        # Sicherheitsfix 20.12.2026: der anonyme Dev-Fallback darf nie löschen
+        raise HTTPException(401, "Nicht eingeloggt")
+    if aktueller.get("auth_source") == "api_key" or aktueller.get("is_agent"):
+        raise HTTPException(403, "Account-Löschung nur interaktiv, nicht per API-Key")
+    # Explizite Bestätigung: ?bestaetigung=<eigene E-Mail-Adresse>
+    email = str(aktueller.get("email") or "").strip().lower()
+    if not email or bestaetigung.strip().lower() != email:
+        raise HTTPException(400, "Bestätigung fehlt: ?bestaetigung=<eigene E-Mail-Adresse>")
+
+    pool = await database.get_pool()
+    if pool is None:
+        raise HTTPException(501, "User-Löschung erfordert PostgreSQL")
+
+    try:
+        # 1. default_workspace_id auf NULL (sonst FK-Verletzung)
+        await pool.execute(
+            "UPDATE julyve_enterprise.users SET default_workspace_id = NULL "
+            "WHERE id = $1", user_id)
+
+        # 2. Memberships löschen
+        await pool.execute(
+            "DELETE FROM julyve_enterprise.workspace_memberships "
+            "WHERE user_id = $1", user_id)
+
+        # 3. Eigene Workspaces: Schema droppen + Row löschen
+        ws_rows = await pool.fetch(
+            "SELECT id, schema_name FROM julyve_enterprise.workspaces "
+            "WHERE owner_user_id = $1", user_id)
+        for ws in ws_rows:
+            schema = ws.get("schema_name")
+            if schema and database.workspace_schema_gueltig(str(schema)):
+                try:
+                    await pool.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')
+                except Exception:
+                    pass
+            await pool.execute(
+                "DELETE FROM julyve_enterprise.workspaces WHERE id = $1",
+                ws["id"])
+
+        # 4. User aus beiden Tabellen löschen
+        await pool.execute(
+            "DELETE FROM julyve_enterprise.users WHERE id = $1", user_id)
+        await pool.execute(
+            f'DELETE FROM {auth._T_USERS} WHERE id = $1', user_id)
+    except Exception as e:
+        raise HTTPException(500, f"User-Löschung fehlgeschlagen: {e}")
+
+    logging.getLogger(__name__).info(
+        "User %s self-deleted (Self-Service)", user_id[:8])
+    auth.cache_aktualisieren([])
+    return {
+        "status": "deleted",
+        "user_id": user_id,
     }
 
 
@@ -1704,13 +1822,18 @@ def delete_projekt_mitglied(projekt_id: str, user_id: str,
 # ---------------------------------------------------------------- Objekte
 
 @app.get("/api/baum")
-def get_baum(current_user: dict = Depends(auth_middleware.get_current_user)) -> dict:
-    return storage.baum(user_id=current_user["id"])
+def get_baum(workspace_id: str | None = None,
+             current_user: dict = Depends(auth_middleware.get_current_user)) -> dict:
+    return storage.baum(user_id=current_user["id"], workspace_id=workspace_id)
 
 
 @app.get("/api/objekte")
-def get_objekte(current_user: dict = Depends(auth_middleware.get_current_user)):
-    return storage.alle_objekte(user_id=current_user["id"])
+def get_objekte(workspace_id: str | None = None,
+                current_user: dict = Depends(auth_middleware.get_current_user)):
+    objekte = storage.alle_objekte(user_id=current_user["id"],
+                                   workspace_id=workspace_id)
+    # source_files nur für Admins/Owner (t_04934ac7)
+    return [_source_files_entfernen(o, current_user["id"]) for o in objekte]
 
 
 def _projekt_hat_berechtigungsdatei(projekt_id: str) -> bool:
@@ -1732,6 +1855,44 @@ def _pruefe_zugriff(oid: str, user_id: str, min_rolle: str = "viewer"):
         raise HTTPException(403, "Kein Zugriff auf dieses Projekt")
     return wurzel
 
+
+
+def _ist_admin_oder_objekt_owner(oid: str, user_id: str,
+                                 obj: dict | None = None) -> bool:
+    """Darf user_id source_files von oid sehen? (Admin oder Objekt-Owner).
+
+    Source_files enthalten interne Konzept-Dateien (Preise, Referenzkunden).
+    Zugriff nur für Projekt-Admins ODER den Owner des Objekts
+    (owner_user_id). Viewer/Editor sehen source_files nicht.
+    """
+    if obj is None:
+        try:
+            obj = storage.lade_objekt(oid)
+        except storage.ObjektNichtGefunden:
+            return False
+    # Objekt-Owner-Check
+    if obj.get("owner_user_id") == user_id:
+        return True
+    # Projekt-Admin-Check
+    try:
+        wurzel = storage.finde_wurzel(oid)
+    except (storage.ObjektNichtGefunden, KeyError, TypeError, ValueError):
+        return False
+    if not _projekt_hat_berechtigungsdatei(wurzel["id"]):
+        # Altbestand/Dev-Modus: nur Owner darf (bereits oben geprüft)
+        return False
+    return storage.ist_admin(wurzel["id"], user_id)
+
+
+def _source_files_entfernen(obj: dict, user_id: str) -> dict:
+    """source_files aus data entfernen, wenn User nicht Admin/Owner."""
+    data = obj.get("data")
+    if not isinstance(data, dict) or "source_files" not in data:
+        return obj
+    if _ist_admin_oder_objekt_owner(obj["id"], user_id, obj=obj):
+        return obj
+    data.pop("source_files", None)
+    return obj
 
 
 def _pruefe_kanban_zugriff(task_id: str, user_id: str, min_rolle: str):
@@ -1756,9 +1917,11 @@ def get_objekt(oid: str,
                current_user: dict = Depends(auth_middleware.get_current_user)):
     try:
         _pruefe_zugriff(oid, current_user["id"], "viewer")
-        return storage.lade_objekt(oid)
+        obj = storage.lade_objekt(oid)
     except storage.ObjektNichtGefunden:
         raise HTTPException(404, f"Objekt nicht gefunden: {oid}")
+    # source_files nur für Admins/Owner (t_04934ac7)
+    return _source_files_entfernen(obj, current_user["id"])
 
 
 @app.get("/api/objekte/{oid}/renderung")
@@ -1784,14 +1947,35 @@ def get_objekt_renderung(oid: str,
 
 @app.get("/api/konzept-datei")
 def get_konzept_datei(pfad: str,
+               objekt_id: str,
                current_user: dict = Depends(auth_middleware.get_current_user)):
-    """Quelldatei aus dem Konzept-Verzeichnis (/app/konzept, Bind-Mount).
+    """Quelldatei aus dem Konzept-Verzeichnis (/app/konzept, read-only Mount).
 
     API-Proxy für die 'Quelldatei öffnen'-Buttons im DetailPanel: das Frontend
     kann gemountete Host-Pfade nicht direkt lesen (Auth via Bearer-Header,
     kein Dateisystemzugriff), daher liest dieser Endpoint die Markdown-Datei
     und liefert sie als text/plain. Pfad-Traversal wird ausgeschlossen.
+
+    Zugriffsschutz (Datenleck-Fix): `objekt_id` ist Pflicht. Der Aufrufer
+    braucht mindestens Viewer-Zugriff auf das Objekt, und `pfad` muss exakt
+    in `data.source_files` DIESES Objekts stehen — sonst 403/404. Ohne diese
+    Bindung könnte jeder eingeloggte User beliebige .md des Plattform-
+    Konzeptordners lesen (interne Preise, Referenzkunden-Daten).
+
+    Source_files-Zugriff (t_04934ac7): Zusätzlich muss der User Admin des
+    Projekts ODER Owner des Objekts sein. Viewer/Editor bekommen 403.
     """
+    try:
+        _pruefe_zugriff(objekt_id, current_user["id"], "viewer")
+        obj = storage.lade_objekt(objekt_id)
+    except storage.ObjektNichtGefunden:
+        raise HTTPException(404, f"Objekt nicht gefunden: {objekt_id}")
+    # Source_files nur für Admins oder Objekt-Owner
+    if not _ist_admin_oder_objekt_owner(objekt_id, current_user["id"], obj=obj):
+        raise HTTPException(403, "Kein Zugriff auf Quelldateien (Admin/Owner erforderlich)")
+    erlaubt = (obj.get("data") or {}).get("source_files") or []
+    if not isinstance(erlaubt, list) or pfad not in [str(p) for p in erlaubt]:
+        raise HTTPException(404, f"Quelldatei nicht gefunden: {pfad}")
     basis = Path(config.KI_KONZEPT_DIR).resolve()
     ziel = (basis / pfad).resolve()
     if not str(ziel).startswith(str(basis) + os.sep) or ziel == basis:
@@ -1807,6 +1991,7 @@ def get_konzept_datei(pfad: str,
 
 @app.post("/api/objekte", status_code=201)
 def post_objekt(anfrage: ObjektCreate,
+                workspace_id: str | None = None,
                 current_user: dict = Depends(auth_middleware.get_current_user)):
     # Wenn ein Parent gesetzt ist, prüfen wir dessen Zugriff (editor nötig,
     # weil das Anlegen eines Kindes eine Bearbeitung des Projekts ist).
@@ -1826,7 +2011,7 @@ def post_objekt(anfrage: ObjektCreate,
         return storage.neues_objekt(
             type_=anfrage.type, title=anfrage.title, parent=anfrage.parent,
             beschreibung=anfrage.beschreibung, data=anfrage.data,
-            user=current_user["id"])
+            user=current_user["id"], workspace_id=workspace_id)
     except ValueError as e:
         raise HTTPException(422, str(e))
 
@@ -2635,6 +2820,251 @@ def post_import_analyse_kind(wurzel_id: str, kind_id: str):
         "kind_id": kind_id,
         "status": "analyse_gestartet",
     }
+
+
+# =============================================================================
+# File-Storage Endpoints (Konzept v009 Kapitel 14a, AD-v009-07)
+# Projektbezogener RE-Upload via DetailPanel-Links-Tab.
+# =============================================================================
+
+def _validate_objekt_id_uuid(objekt_id: str) -> None:
+    """objekt_id als UUID validieren — file_storage.objekt_id ist UUID NOT NULL.
+    Nicht-UUID-IDs (z.B. 'idee-3d86be') geben 400 statt 500 (graceful degradation).
+    """
+    import uuid as _uuid
+    try:
+        _uuid.UUID(str(objekt_id))
+    except (ValueError, TypeError):
+        raise HTTPException(
+            400,
+            f"objekt_id muss eine gültige UUID sein (erhalten: '{objekt_id}'). "
+            "Kurze IDs wie 'idee-3d86be' werden für File-Storage nicht unterstützt.",
+        )
+
+
+def _ws_id_from_user(user: dict, workspace_id: str | None = None) -> str:
+    """workspace_id aus Query-Parameter oder User-Workspaces.
+    TODO (Gemini-Punkt 4): workspace_id strikt aus JWT/Session ableiten,
+    nicht aus Query-Parameter (IDOR-Schutz). Vorläufig wie bestehende Endpoints."""
+    if workspace_id:
+        return workspace_id
+    # Fallback: erste Workspace des Users
+    workspaces = user.get("workspaces", [])
+    if workspaces:
+        return workspaces[0].get("workspace_id", "")
+    raise HTTPException(400, "Kein aktiver Workspace — workspace_id Query-Parameter fehlt")
+
+
+@app.post("/api/files/upload")
+async def post_file_upload(
+    file: UploadFile = File(...),
+    objekt_id: str = Query(...),
+    virtual_path: str = Query("input/"),
+    sofort_analysieren: bool = Query(False),
+    workspace_id: str | None = Query(None),
+    current_user: dict = Depends(auth_middleware.get_current_user),
+):
+    """Datei hochladen (Phase A: speichern, nicht analysieren)."""
+    _validate_objekt_id_uuid(objekt_id)
+    workspace_id = _ws_id_from_user(current_user, workspace_id)
+    from . import database as _db
+    schema = await _db.workspace_schema_name(workspace_id)
+    if not schema:
+        raise HTTPException(404, "Workspace nicht gefunden")
+
+    content = await file.read()
+    try:
+        result = await file_storage.upload_file(
+            workspace_id, schema, objekt_id,
+            content, file.filename or "unnamed",
+            virtual_path, current_user.get("id"),
+        )
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+
+    if sofort_analysieren:
+        await file_storage.trigger_analyse(workspace_id, schema, result["id"])
+
+    return result
+
+
+@app.post("/api/files/upload-zip")
+async def post_file_upload_zip(
+    file: UploadFile = File(...),
+    objekt_id: str = Query(...),
+    virtual_path: str = Query("input/"),
+    sofort_analysieren: bool = Query(False),
+    workspace_id: str | None = Query(None),
+    current_user: dict = Depends(auth_middleware.get_current_user),
+):
+    """ZIP-Datei entpacken und alle Dateien hochladen (Phase A).
+    Bei großen ZIPs: async (HTTP 202)."""
+    _validate_objekt_id_uuid(objekt_id)
+    workspace_id = _ws_id_from_user(current_user, workspace_id)
+    from . import database as _db
+    schema = await _db.workspace_schema_name(workspace_id)
+    if not schema:
+        raise HTTPException(404, "Workspace nicht gefunden")
+
+    content = await file.read()
+    try:
+        result = await file_storage.upload_zip(
+            workspace_id, schema, objekt_id,
+            content, virtual_path, current_user.get("id"),
+        )
+    except ValueError as e:
+        raise HTTPException(422, str(e))
+
+    if sofort_analysieren and result.get("uploaded", 0) > 0:
+        await file_storage.trigger_batch_analyse(workspace_id, schema, objekt_id)
+
+    return result
+
+
+@app.get("/api/files/list")
+async def get_file_list(
+    objekt_id: str = Query(...),
+    workspace_id: str | None = Query(None),
+    current_user: dict = Depends(auth_middleware.get_current_user),
+):
+    """Dateien für ein EAM-Objekt auflisten (für Links-Tab)."""
+    _validate_objekt_id_uuid(objekt_id)
+    workspace_id = _ws_id_from_user(current_user, workspace_id)
+    from . import database as _db
+    schema = await _db.workspace_schema_name(workspace_id)
+    if not schema:
+        raise HTTPException(404, "Workspace nicht gefunden")
+
+    files = await file_storage.list_files(workspace_id, schema, objekt_id)
+    return {"files": files, "count": len(files)}
+
+
+@app.get("/api/files/download/{file_id}")
+async def get_file_download(
+    file_id: str,
+    workspace_id: str | None = Query(None),
+    current_user: dict = Depends(auth_middleware.get_current_user),
+):
+    """Datei herunterladen."""
+    workspace_id = _ws_id_from_user(current_user, workspace_id)
+    from . import database as _db
+    schema = await _db.workspace_schema_name(workspace_id)
+    if not schema:
+        raise HTTPException(404, "Workspace nicht gefunden")
+
+    result = await file_storage.download_file(workspace_id, schema, file_id)
+    if result is None:
+        raise HTTPException(404, "Datei nicht gefunden")
+
+    content, filename, mime_type = result
+    return Response(
+        content=content,
+        media_type=mime_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.get("/api/files/view/{file_id}")
+async def get_file_view(
+    file_id: str,
+    workspace_id: str | None = Query(None),
+    current_user: dict = Depends(auth_middleware.get_current_user),
+):
+    """Datei-Inhalt als Text für Source-Code-Viewer (Read-Only)."""
+    workspace_id = _ws_id_from_user(current_user, workspace_id)
+    from . import database as _db
+    schema = await _db.workspace_schema_name(workspace_id)
+    if not schema:
+        raise HTTPException(404, "Workspace nicht gefunden")
+
+    result = await file_storage.view_file(workspace_id, schema, file_id)
+    if result is None:
+        raise HTTPException(404, "Datei nicht gefunden")
+
+    text, filename = result
+    return {"filename": filename, "content": text}
+
+
+@app.delete("/api/files/{file_id}")
+async def delete_file_endpoint(
+    file_id: str,
+    workspace_id: str | None = Query(None),
+    current_user: dict = Depends(auth_middleware.get_current_user),
+):
+    """Datei löschen (Blob nur wenn kein anderer Eintrag gleichen Hash)."""
+    workspace_id = _ws_id_from_user(current_user, workspace_id)
+    from . import database as _db
+    schema = await _db.workspace_schema_name(workspace_id)
+    if not schema:
+        raise HTTPException(404, "Workspace nicht gefunden")
+
+    success = await file_storage.delete_file(workspace_id, schema, file_id)
+    if not success:
+        raise HTTPException(404, "Datei nicht gefunden")
+    return {"deleted": True}
+
+
+@app.post("/api/files/{file_id}/analyse")
+async def post_file_analyse(
+    file_id: str,
+    workspace_id: str | None = Query(None),
+    current_user: dict = Depends(auth_middleware.get_current_user),
+):
+    """Analyse für eine Datei triggern (Phase B: User-getriggert)."""
+    workspace_id = _ws_id_from_user(current_user, workspace_id)
+    from . import database as _db
+    schema = await _db.workspace_schema_name(workspace_id)
+    if not schema:
+        raise HTTPException(404, "Workspace nicht gefunden")
+
+    success = await file_storage.trigger_analyse(workspace_id, schema, file_id)
+    if not success:
+        raise HTTPException(409, "Analyse nicht möglich (Status nicht 'bereit')")
+    return {"analyse_status": "queued"}
+
+
+@app.post("/api/files/analyse-batch")
+async def post_file_analyse_batch(
+    anfrage: dict,
+    workspace_id: str | None = Query(None),
+    current_user: dict = Depends(auth_middleware.get_current_user),
+):
+    """Batch-Analyse für alle Dateien eines Objekts triggern."""
+    objekt_id = anfrage.get("objekt_id")
+    if not objekt_id:
+        raise HTTPException(422, "objekt_id fehlt")
+
+    _validate_objekt_id_uuid(objekt_id)
+
+    workspace_id = _ws_id_from_user(current_user, workspace_id)
+    from . import database as _db
+    schema = await _db.workspace_schema_name(workspace_id)
+    if not schema:
+        raise HTTPException(404, "Workspace nicht gefunden")
+
+    file_types = anfrage.get("file_types")
+    result = await file_storage.trigger_batch_analyse(
+        workspace_id, schema, objekt_id, file_types)
+    return result
+
+
+@app.post("/api/files/{file_id}/cancel")
+async def post_file_cancel(
+    file_id: str,
+    workspace_id: str | None = Query(None),
+    current_user: dict = Depends(auth_middleware.get_current_user),
+):
+    """Laufende Analyse abbrechen."""
+    workspace_id = _ws_id_from_user(current_user, workspace_id)
+    from . import database as _db
+    schema = await _db.workspace_schema_name(workspace_id)
+    if not schema:
+        raise HTTPException(404, "Workspace nicht gefunden")
+
+    success = await file_storage.cancel_analyse(workspace_id, schema, file_id)
+    if not success:
+        raise HTTPException(409, "Abbruch nicht möglich (Status nicht 'queued'/'verarbeitung')")
+    return {"analyse_status": "abgebrochen"}
 
 
 @app.get("/api/import/{wurzel_id}/status-matrix")

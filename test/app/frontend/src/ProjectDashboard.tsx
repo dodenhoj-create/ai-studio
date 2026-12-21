@@ -13,6 +13,8 @@ interface Props {
   erstellt: (objekt: Objekt) => void
   /** Eingeloggter User (§19.3: Mitglieder-Button nur für owner/admin). */
   user: AuthUser | null
+  /** Nach erfolgreichem Löschen eines Projekts (App lädt den Baum neu). */
+  onGeloescht?: (nodeId: string) => void
 }
 
 const KARTE: React.CSSProperties = {
@@ -59,7 +61,8 @@ function NeuesProjektDialog({ abbrechen, erstellt }: {
     setBusy(true)
     setFehler('')
     try {
-      const neu = await api.neu({ type: 'idee', title: t, beschreibung: beschreibung.trim() })
+      const wsId = window.localStorage.getItem('ki-dev-active-workspace') || undefined
+      const neu = await api.neu({ type: 'idee', title: t, beschreibung: beschreibung.trim() }, wsId)
       erstellt(neu)
     } catch (e) {
       setFehler(e instanceof Error ? e.message : String(e))
@@ -301,12 +304,13 @@ function MitgliederDialog({ projektId, user, schliessen }: {
 
 /**
  * Projekt-Dashboard (Start-View): alle Wurzel-Objekte als Karten,
- * Neues Projekt anlegen, Projekt öffnen. Dogfood F6: LÖSCHEN bewusst NICHT
- * in der Projektliste — Löschen nur mit Bestätigungsdialog in der FullView.
+ * Neues Projekt anlegen, Projekt öffnen, Projekt löschen (mit Bestätigungsdialog).
  */
-export default function ProjectDashboard({ projekte, oeffnen, erstellt, user }: Props) {
+export default function ProjectDashboard({ projekte, oeffnen, erstellt, user, onGeloescht }: Props) {
   const [dialog, setDialog] = useState(false)
   const [mitgliederOffen, setMitgliederOffen] = useState<string | null>(null)
+  const [loeschZiel, setLoeschZiel] = useState<BaumNode | null>(null)
+  const [loeschenLaeuft, setLoeschenLaeuft] = useState(false)
 
   // Nur Wurzel-Objekte sind Projekte. 'konzept' (und andere Nicht-Idee-Typen)
   // gehören fachlich in ein Projekt und erscheinen hier nicht als eigene Karte —
@@ -418,8 +422,16 @@ export default function ProjectDashboard({ projekte, oeffnen, erstellt, user }: 
                     title="Mitglieder dieses Projekts verwalten"
                     style={BTN}
                   >👥</button>
-                  {/* Dogfood F6: KEIN 🗑-Löschen in der Projektliste — Löschen
-                      nur in der FullView mit Bestätigungsdialog (Prinzip 1/5). */}
+                  <button
+                    onClick={e => { e.stopPropagation(); setLoeschZiel(p) }}
+                    title="Projekt löschen"
+                    style={{
+                      ...BTN,
+                      padding: '6px 8px',
+                      borderColor: '#5f1d1d',
+                      color: '#f0a0a0',
+                    }}
+                  >🗑</button>
                 </div>
               </div>
             )
@@ -439,6 +451,73 @@ export default function ProjectDashboard({ projekte, oeffnen, erstellt, user }: 
           user={user}
           schliessen={() => setMitgliederOffen(null)}
         />
+      )}
+      {loeschZiel && (
+        <div
+          onClick={() => { if (!loeschenLaeuft) setLoeschZiel(null) }}
+          style={{
+            position: 'fixed', inset: 0, zIndex: 1003,
+            background: 'rgba(0,0,0,0.5)',
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            fontFamily: 'system-ui, sans-serif',
+          }}
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            style={{
+              background: '#1e2128', border: '1px solid #ef4444',
+              borderRadius: 10, padding: '20px 22px', maxWidth: 380, width: '90%',
+              boxShadow: '0 8px 32px rgba(0,0,0,0.6)',
+            }}
+          >
+            <div style={{ fontSize: 15, fontWeight: 700, color: '#e8eaed', marginBottom: 8 }}>
+              Projekt „{loeschZiel.title}" wirklich löschen?
+            </div>
+            <div style={{ fontSize: 12, color: '#9aa0a6', lineHeight: 1.5, marginBottom: 16 }}>
+              Das Projekt wird mit allen Kind-Objekten entfernt (Soft-Delete) und
+              verschwindet aus der Projektliste. Beziehungen werden mitgelöscht.
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button
+                type="button"
+                disabled={loeschenLaeuft}
+                onClick={() => setLoeschZiel(null)}
+                style={{
+                  fontSize: 12, padding: '6px 14px', cursor: 'pointer',
+                  color: '#e8eaed', background: '#23262c',
+                  border: '1px solid #3d5175', borderRadius: 6,
+                }}
+              >
+                Abbrechen
+              </button>
+              <button
+                type="button"
+                disabled={loeschenLaeuft}
+                onClick={async () => {
+                  setLoeschenLaeuft(true)
+                  try {
+                    await api.loeschen(loeschZiel.id)
+                    setLoeschZiel(null)
+                    onGeloescht?.(loeschZiel.id)
+                  } catch (e) {
+                    alert(e instanceof Error ? e.message : String(e))
+                  } finally {
+                    setLoeschenLaeuft(false)
+                  }
+                }}
+                style={{
+                  fontSize: 12, padding: '6px 14px',
+                  cursor: loeschenLaeuft ? 'wait' : 'pointer',
+                  color: '#fff', background: '#b91c1c',
+                  border: '1px solid #ef4444', borderRadius: 6, fontWeight: 700,
+                  opacity: loeschenLaeuft ? 0.6 : 1,
+                }}
+              >
+                {loeschenLaeuft ? 'Lösche…' : 'Löschen'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   )

@@ -26,8 +26,8 @@ from backend import pii_tokenizer as pt  # noqa: E402
 
 def _rust_verfuegbar() -> bool:
     try:
-        import julyve_pii  # noqa: F401
-        return True
+        import julyve_pii
+        return hasattr(julyve_pii, 'PiiMap')
     except ImportError:
         return False
 
@@ -54,12 +54,12 @@ class TestPythonEngine:
 
     def test_name_roundtrip_case_insensitive(self):
         m = pt.PiiTokenMap(["Max Müller"])
-        out = m.scrub("Max Müller arbeitet bei AHD. Fragen Sie max müller!")
+        out = m.scrub("Max Müller arbeitet bei einem Großkonzern. Fragen Sie max müller!")
         assert "üller" not in out
         assert out.count("<PERSON_01>") == 2
         # Rehydrate → kanonische Form "Max Müller":
         assert m.rehydrate(out) == \
-            "Max Müller arbeitet bei AHD. Fragen Sie Max Müller!"
+            "Max Müller arbeitet bei einem Großkonzern. Fragen Sie Max Müller!"
 
     def test_phone_threshold_2023_bleibt(self):
         m = pt.PiiTokenMap()
@@ -200,11 +200,11 @@ class TestRustEngine:
 
     def test_name_roundtrip_case_insensitive(self):
         m = julyve_pii.PiiMap(["Max Müller"])
-        out = m.scrub("Max Müller arbeitet bei AHD. Fragen Sie max müller!")
+        out = m.scrub("Max Müller arbeitet bei einem Großkonzern. Fragen Sie max müller!")
         assert "üller" not in out
         assert out.count("<PERSON_01>") == 2
         assert m.rehydrate(out) == \
-            "Max Müller arbeitet bei AHD. Fragen Sie Max Müller!"
+            "Max Müller arbeitet bei einem Großkonzern. Fragen Sie Max Müller!"
 
     def test_phone_threshold(self):
         m = julyve_pii.PiiMap()

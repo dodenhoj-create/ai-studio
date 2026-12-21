@@ -1093,6 +1093,7 @@ export default function App() {
           const bff = await api.authBffMe()
           if (aktiv && bff.user) {
             setUser(bff.user)
+            if (bff.token) setAuthToken(bff.token)
             setAuthChecking(false)
             return
           }
@@ -1299,7 +1300,8 @@ export default function App() {
 
   const laden = useCallback(async () => {
     try {
-      const b = await api.baum()
+      const wsId = window.localStorage.getItem('ki-dev-active-workspace') || undefined
+      const b = await api.baum(wsId)
       setBaum(b)
       setFehler('')
       // Kartenstapel: Default-Belegung aus dem frischen Baum ergänzen.
@@ -2513,6 +2515,7 @@ export default function App() {
             oeffnen={id => void projektOeffnen(id)}
             erstellt={o => void projektErstellt(o)}
             user={user}
+            onGeloescht={() => void laden()}
           />
         )}
         {importDialog && (
@@ -2637,7 +2640,7 @@ export default function App() {
   if (view === 'profile') {
     return (
       <AppShell topNav={globalTopNav('more')} contentRef={appShellContentRef}>
-        {user && <ProfilePage user={user} />}
+        {user && <ProfilePage user={user} onUserUpdated={setUser} />}
         {globalPalette}
       </AppShell>
     )
@@ -2822,6 +2825,7 @@ export default function App() {
             oeffnen={id => void projektOeffnen(id)}
             erstellt={o => void projektErstellt(o)}
             user={user}
+            onGeloescht={() => void laden()}
           />
         )}
         {importDialog && (
@@ -3031,12 +3035,12 @@ export default function App() {
     return (
       <AppShell topNav={globalTopNav('ai-studio', aktiveWorkspaceId() || '00000000-0000-0000-0000-000000000001')} contentRef={appShellContentRef}>
       <div className="mobile-root" style={{ background: '#14161a', color: '#e8eaed', width: '100%', height: '100%' }}>
-        <header className="mobile-header">
+        <header className="mobile-header" style={{ padding: '6px 10px' }}>
           <button
             onClick={zurueckZumDashboard}
             className="mobile-back"
             style={BTN_ZURUECK}
-          >← Zurück</button>
+          >←</button>
           <span style={{
             flex: 1, fontSize: 13, fontWeight: 600, overflow: 'hidden',
             textOverflow: 'ellipsis', whiteSpace: 'nowrap',
@@ -3044,12 +3048,9 @@ export default function App() {
             {TYP_ICON[projekt.type]} {projekt.title}
           </span>
           <PresenceBadges users={collabUsers} eigener={collabRef.current?.getUser() ?? null} status={collabStatus} />
-          <LockingAnzeige selection={remoteSelection} eigeneId={user?.id ?? null} />
           <span style={{ fontSize: 10, color: '#6b7280', whiteSpace: 'nowrap' }}>
             {teilbaumIds(projekt).size} Obj.
           </span>
-          {moreAssistentButtons}
-          {userHeader}
         </header>
 
         <div className="mobile-panel">

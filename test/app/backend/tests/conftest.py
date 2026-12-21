@@ -49,6 +49,8 @@ _AB_ENV = (
     "KI_VALIDATION_DISABLED",
 )
 
+# Dev-Modus muss seit dem Sicherheitsfix 20.12.2026 explizit aktiv sein.
+os.environ.setdefault("KI_DEV_MODE", "true")
 # Nicht-existenter Pfad → auth._lade_users() liefert [] → Dev-Modus.
 # Einzigartig pro Test-Session, damit register()-Aufrufe aus test_auth
 # nicht hier reinschreiben und den Dev-Modus für andere Tests brechen.

@@ -6,7 +6,7 @@
 /** Shared hooks — useIsMobile (viewport-based mobile detection). */
 import { useEffect, useState } from 'react'
 
-export const MOBILE_MAX_BREITE = 900
+export const MOBILE_MAX_BREITE = 1100
 
 /**
  * Mobile-Erkennung: beim Mount über window.innerWidth bestimmt,

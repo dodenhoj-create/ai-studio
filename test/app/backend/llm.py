@@ -20,7 +20,9 @@ import httpx
 
 from .config import (LLM_BASE_URL, LLM_MAX_TOKENS_CHAT, LLM_MAX_TOKENS_GEN,
                      LLM_MODEL, LLM_TIMEOUT, OPENROUTER_API_KEY,
-                     OPENROUTER_BASE_URL, lade_api_key)
+                     OPENROUTER_BASE_URL, lade_api_key,
+                     FALLBACK_PROVIDER, FALLBACK_BASE_URL,
+                     FALLBACK_MODEL, FALLBACK_API_KEY)
 
 logger = logging.getLogger(__name__)
 
@@ -204,15 +206,15 @@ def chat_with_fallback(nachrichten: list[dict], max_tokens: int | None = None,
                         temperatur=temperatur)
         except LLMFehler as e:
             logger.warning("ollama-cloud fehlgeschlagen für %s: %s", modell, e)
-            # Fallback zu OpenRouter
+            # Fallback zu konfiguriertem Provider
     else:
-        logger.info("Modell %s nicht auf ollama-cloud verfügbar, nutze OpenRouter", modell)
+        logger.info("Modell %s nicht auf ollama-cloud verfügbar, nutze Fallback (%s)", modell, FALLBACK_PROVIDER)
 
-    # Schritt 3: OpenRouter-Fallback (kostenpflichtig)
-    if not OPENROUTER_API_KEY:
+    # Fallback zu konfiguriertem Fallback-Provider (Default: Mistral)
+    if not FALLBACK_API_KEY:
         raise LLMFehler(
             f"Modell {modell} nicht auf ollama-cloud verfügbar und "
-            f"OPENROUTER_API_KEY nicht gesetzt — kein Fallback möglich")
+            f"kein Fallback-API-Key gesetzt — Fallback nicht möglich")
 
     # Budget-Check wenn user_id vorhanden
     if user_id:
@@ -222,22 +224,43 @@ def chat_with_fallback(nachrichten: list[dict], max_tokens: int | None = None,
                 "Keine Credits mehr verfügbar — bitte Abo upgraden oder Credits aufladen")
 
     try:
-        content, usage = call_openrouter(nachrichten, max_tokens=max_tokens,
-                                          model=model, temperatur=temperatur)
-
-        # Token-Tracking für OpenRouter-Call
-        if user_id:
-            from . import token_tracker
-            token_tracker.track_usage(user_id, usage, modell)
-            # Credits abbuchen (1 Credit pro Call, kann später Token-basiert werden)
-            token_tracker.deduct_credits(user_id, amount=1.0)
-
-        return content
+        fb_model = FALLBACK_MODEL or modell
+        body = {
+            "model": fb_model,
+            "messages": nachrichten,
+            "temperature": temperatur,
+            "max_tokens": max_tokens or LLM_MAX_TOKENS_CHAT,
+        }
+        logger.info("Fallback-Call: provider=%s model=%s", FALLBACK_PROVIDER, fb_model)
+        r = httpx.post(
+            f"{FALLBACK_BASE_URL}/chat/completions",
+            headers={"Authorization": f"Bearer {FALLBACK_API_KEY}",
+                     "Content-Type": "application/json"},
+            json=body, timeout=LLM_TIMEOUT)
+        if r.status_code != 200:
+            raise LLMFehler(f"Fallback-HTTP {r.status_code}: {r.text[:300]}")
+        data = r.json()
+        logger.info("Fallback-Antwort: request=%s response=%s",
+                    fb_model, data.get("model"))
+        try:
+            msg = data["choices"][0]["message"]
+            inhalt = msg.get("content") or ""
+            if isinstance(inhalt, list):
+                inhalt = "".join(
+                    str(p.get("text") or "") for p in inhalt
+                    if isinstance(p, dict) and p.get("type", "text") == "text")
+            if not inhalt.strip() and msg.get("reasoning_content"):
+                inhalt = msg["reasoning_content"]
+        except (KeyError, IndexError, TypeError) as e:
+            raise LLMFehler(f"Unerwartete Fallback-Antwort: {e}")
+        if not inhalt.strip():
+            raise LLMFehler(f"Fallback lieferte leeren Content für {fb_model}")
+        return inhalt
 
     except LLMFehler as e:
         raise LLMFehler(
             f"Beide LLM-Provider fehlgeschlagen für {modell}: "
-            f"ollama-cloud nicht verfügbar, OpenRouter: {e}")
+            f"ollama-cloud nicht verfügbar, Fallback ({FALLBACK_PROVIDER}): {e}")
 
 
 def chat_json(nachrichten: list[dict], max_tokens: int | None = None,

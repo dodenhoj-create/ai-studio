@@ -112,6 +112,19 @@ A2A_SIDECAR_TIMEOUT = float(os.environ.get("A2A_TIMEOUT", "310"))
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "")
 OPENROUTER_BASE_URL = os.environ.get("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1")
 
+# Fallback-LLM (konfigurierbar via llm_config.yaml fallback-Section)
+# Bei Fallback-Modell nicht auf primärem Provider verfügbar → nutze Fallback-Provider
+_LLM_CONFIG_FALLBACK = _LLM_CONFIG.get("fallback") or {}
+FALLBACK_PROVIDER = _llm_cfg_hole(
+    "KI_LLM_FALLBACK_PROVIDER", _LLM_CONFIG_FALLBACK.get("provider"), "mistral")
+FALLBACK_BASE_URL = _llm_cfg_hole(
+    "KI_LLM_FALLBACK_BASE_URL", _LLM_CONFIG_FALLBACK.get("base_url"), "https://api.eu.mistral.ai/v1")
+FALLBACK_MODEL = _llm_cfg_hole(
+    "KI_LLM_FALLBACK_MODEL", _LLM_CONFIG_FALLBACK.get("model"), "zai-glm-5-4")
+FALLBACK_API_KEY = (_LLM_CONFIG_FALLBACK.get("api_key")
+                       or os.environ.get("MISTRAL_API_KEY", "")
+                       or os.environ.get("KI_LLM_FALLBACK_API_KEY", ""))
+
 # PostgreSQL (Phase 2 — DSGVO-konforme Skalierung)
 # DATABASE_URL-Format: postgresql://user:pass@host:5432/dbname
 # Gradual Migration: ohne DATABASE_URL läuft alles wie vorher (SQLite/JSON).
@@ -147,9 +160,15 @@ def lade_api_key() -> str:
     key = os.environ.get("OLLAMA_API_KEY", "").strip()
     if key:
         return key
+    key = os.environ.get("MISTRAL_API_KEY", "").strip()
+    if key:
+        return key
     for pfad in (APP_DIR / ".env",
                  Path.home() / "AppData/Local/hermes/.env"):
         key = _parse_env_file(pfad).get("OLLAMA_API_KEY", "").strip()
+        if key:
+            return key
+        key = _parse_env_file(pfad).get("MISTRAL_API_KEY", "").strip()
         if key:
             return key
     return ""

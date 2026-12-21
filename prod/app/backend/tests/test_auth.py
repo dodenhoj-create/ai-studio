@@ -156,3 +156,33 @@ def test_auth_token_gibt_user_zurueck(client):
     user = asyncio.run(auth.get_user(token))
     assert user["email"] == "max@test.de"
     assert "passwort_hash" not in user
+
+# ------------------------------------------------------------------ Missbrauchsschutz
+# Details/Rate-Limit/Captcha: test_rate_limit.py. Hier nur die Auth-Sicht.
+
+def test_register_honeypot_befuellt_400(client):
+    r = client.post("/api/auth/register", json={
+        "name": "Bot", "email": "bot@test.de", "password": "geheim123",
+        "website": "http://spam.example",
+    })
+    assert r.status_code == 400
+    assert asyncio.run(auth.get_user_by_email("bot@test.de")) is None
+
+
+def test_register_leeres_honeypot_und_alte_form_ok(client):
+    r = client.post("/api/auth/register", json={
+        "name": "Max", "email": "max2@test.de", "password": "geheim123",
+        "website": "", "form_started_at": 1,
+    })
+    assert r.status_code == 201   # form_started_at weit in der Vergangenheit
+
+
+def test_login_zeigt_weiter_401_bei_falschem_passwort_ohne_limit(client):
+    client.post("/api/auth/register", json={
+        "name": "Max", "email": "max3@test.de", "password": "geheim123",
+    })
+    for _ in range(3):
+        r = client.post("/api/auth/login", json={
+            "email": "max3@test.de", "password": "falsch"})
+        assert r.status_code == 401
+
