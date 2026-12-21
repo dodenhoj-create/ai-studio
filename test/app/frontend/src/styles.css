@@ -269,6 +269,12 @@ html, body { overflow-x: hidden; }
   /* Baum: ganze Zeilen als Touch-Target, 36px Buttons */
   .baum-zeile { min-height: 44px; }
 
+  /* v010 §2.6 AI-Studio-Baum: Touch-Targets ≥ 36px, Filter vollbreit */
+  [data-testid^='ai-studio-baum-node-'] button { min-width: 36px; min-height: 36px; }
+  [data-testid^='ai-studio-baum-node-'] span[title='Aufklapp-Pfeil'],
+  [data-testid^='ai-studio-baum-node-'] > span:first-child { min-width: 28px; min-height: 28px; display: inline-flex; align-items: center; justify-content: center; }
+  [data-testid='ai-studio-baum-filter'] { flex: 1 1 100% !important; }
+
   /* Baum-Toolbar (⊕ Alles / ⊖ Reduzieren): Touch-Target ≥ 34px */
   .baum-toolbar button { min-height: 34px; padding: 6px 10px !important; font-size: 14px !important; }
 
