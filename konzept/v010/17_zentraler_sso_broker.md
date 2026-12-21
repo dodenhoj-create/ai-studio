@@ -1,6 +1,6 @@
 # Kapitel 16 — Zentraler SSO-Session-Broker (IDM als Identity Provider fuer alle Julyve-Dienste)
 
-**Objekt-ID:** `konzept-sso-16` | **Typ:** konzept | **Status:** entwurf | **Konzept-Version:** v009  
+**Objekt-ID:** `konzept-sso-16` | **Typ:** konzept | **Status:** entwurf | **Konzept-Version:** v010  
 **Bezug:** `konzept-c4e3e9` (IDM-System), Kapitel 02 (UI-Konzept v008), Kapitel 04 (Multi-Tenant & RLS)
 
 ---

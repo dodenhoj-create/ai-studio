@@ -1,6 +1,6 @@
 # Kapitel 15 — Workspace-Invite und Rollen-Delegation
 
-**Objekt-ID:** `konzept-ws-invite-15` | **Typ:** konzept | **Status:** verfeinert | **Konzept-Version:** v009  
+**Objekt-ID:** `konzept-ws-invite-15` | **Typ:** konzept | **Status:** verfeinert | **Konzept-Version:** v010  
 **Referenzierte Kernkonzepte:** `konzept-c4e3e9` (IDM-System), Kapitel 02 (UI-Konzept v008), Kapitel 04 (Multi-Tenant-Architektur & Zweistufiges RBAC)
 
 ---
