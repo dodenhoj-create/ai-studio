@@ -108,6 +108,14 @@ INPUT_TYP_ENDUNGEN: dict[str, str] = {
     ".nsd":  "natural_ddm",
     ".nsl":  "natural_data_area",
     ".nsh":  "natural_helproutine",
+    # Natural-Erweiterungen (t_74dea73c, Konzept v010 14a)
+    ".nsn":  "natural_subprogram",
+    ".nsc":  "natural_copycode",
+    ".nss":  "natural_subprogram_7",
+    ".ns7":  "natural_7",
+    ".nsg":  "natural_global",
+    ".nst":  "natural_text",
+    ".sag":  "natural_filedir",
     # Sekundär: Spezifikation
     ".pdf":  "specification",
     ".docx": "specification",
