@@ -1834,7 +1834,7 @@ export default function DetailPanel({ objekt, aktualisiert, onAddChild, onTempla
                     Sofort analysieren
                   </label>
                   <span style={{ fontSize: 11, color: '#6b7280' }}>
-                    Natural (.nsp, .nsm, .nsa, .nsd, .nsl, .nsh) + Code, Docs, Daten
+                    Natural (.nsp, .nsm, .nsa, .nsd, .nsl, .nsh, .nsn, .nsc, .nss, .ns7, .nsg, .nst, .sag) + Code, Docs, Daten
                   </span>
                   <input
                     ref={dateiFormRef}
