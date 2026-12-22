@@ -744,14 +744,18 @@ def schema_cache_leeren() -> None:
 async def workspace_erstellen(
     name: str,
     owner_user_id: str,
-    tier: str = "starter",
-    tier_status: str = "trial",
-    credits_total: int = 200,
+    tier: str = "free",
+    tier_status: str = "active",
+    credits_monthly_remaining: float = 20.0,
     stripe_customer_id: str | None = None,
     stripe_subscription_id: str | None = None,
     settings: dict | None = None,
 ) -> dict:
-    """Workspace + Data-Schema + Owner-Membership anlegen (Konzept §9.1).
+    """Workspace + Data-Schema + Owner-Membership anlegen (Konzept §9.1, v010 §06).
+
+    v010 §06: Credits sind NUMERIC(12,4) Euro-Credits auf Workspace-Ebene.
+    Default: free-Tier mit 20 € monatlich. Die alten credits_total/
+    credits_remaining-Spalten werden parallel mitgeschrieben (Backward-Compat).
 
     Legt zuerst die Registry-Row an (schema_name noch NULL), dann das
     Data-Schema, dann die Owner-Membership (role=admin). Bei Schema-Fehler
@@ -762,18 +766,29 @@ async def workspace_erstellen(
         await init_enterprise_meta()
     ws_id = str(uuid_mod.uuid4())
     con = await _meta_conn()
+    # v010 §06: monthly_credits_eur aus tier ableiten
+    from .token_tracker import TIER_MONTHLY_CREDITS
+    monthly_eur = TIER_MONTHLY_CREDITS.get(tier, credits_monthly_remaining)
     try:
         async with con.transaction():
             await con.execute(
                 """
                 INSERT INTO julyve_enterprise.workspaces
                     (id, name, schema_name, owner_user_id, tier, tier_status,
-                     credits_total, credits_remaining, stripe_customer_id,
-                     stripe_subscription_id, settings)
-                VALUES ($1, $2, NULL, $3, $4, $5, $6, $6, $7, $8, $9::jsonb)
+                     credits_total, credits_remaining,
+                     credits_monthly_remaining, credits_topup_remaining,
+                     monthly_credits_eur, credits_reset_date,
+                     stripe_customer_id, stripe_subscription_id, settings)
+                VALUES ($1, $2, NULL, $3, $4, $5,
+                        $6, $6, $7, 0, $8,
+                        DATE_TRUNC('month', NOW() + INTERVAL '1 month')::date,
+                        $9, $10, $11::jsonb)
                 """,
                 uuid_mod.UUID(ws_id), name, owner_user_id, tier, tier_status,
-                credits_total, stripe_customer_id, stripe_subscription_id,
+                int(credits_monthly_remaining),  # legacy integer cols
+                float(credits_monthly_remaining),  # NUMERIC(12,4) monthly
+                float(monthly_eur),  # NUMERIC(12,4) total monthly quota
+                stripe_customer_id, stripe_subscription_id,
                 json.dumps(settings or {}))
             # uuid_short = UUID-Präfix (8 hex; bei Kollision länger — Konzept §1.1)
             short = await _naechster_freier_ws_short(con, ws_id)
@@ -821,8 +836,8 @@ async def workspace_erstellen(
         "owner_user_id": owner_user_id,
         "tier": tier,
         "tier_status": tier_status,
-        "credits_total": credits_total,
-        "credits_remaining": credits_total,
+        "credits_monthly_remaining": credits_monthly_remaining,
+        "monthly_credits_eur": monthly_eur,
     }
 
 
@@ -842,6 +857,8 @@ async def workspace_free_credits_freischalten(owner_user_id: str) -> int:
             UPDATE julyve_enterprise.workspaces
                SET credits_total = (settings->>'free_credits_pending')::integer,
                    credits_remaining = (settings->>'free_credits_pending')::integer,
+                   credits_monthly_remaining = (settings->>'free_credits_pending')::numeric,
+                   monthly_credits_eur = (settings->>'free_credits_pending')::numeric,
                    settings = settings - 'free_credits_pending',
                    updated_at = now()
              WHERE owner_user_id = $1

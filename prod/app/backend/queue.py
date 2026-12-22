@@ -45,10 +45,16 @@ JOB_TIMEOUT = int(os.environ.get("KI_QUEUE_JOB_TIMEOUT", "900"))
 _QUEUE_FREE = "q_free"
 _QUEUE_PAID = "q_paid"
 
-# arq-Keys (Werte identisch zu arq.constants in 0.26-0.28)
+# arq-Keys (Werte identisch zu arq.constants in 0.28): job-/result-/
+# in-progress-Keys tragen das 'arq:'-Praefix. Die QUEUE-Zsets liegen dagegen
+# unter dem NACKTEN Queue-Namen (q_free/q_paid) — enqueue_job zadd-t direkt
+# auf _queue_name, und die Worker (main.py) hoeren eben diesen Namen.
+# Befund t_1a13195e (live verifiziert 22.12.): Der alte Code zcard-te
+# 'arq:q_free' und 'arq:in-progress:q_free' — beide Keys existieren NIE:
+# laufende Jobs liegen als Einzel-Keys 'arq:in-progress:<job_id>' vor.
 _ARQ_RESULT_PREFIX = "arq:result:"
 _ARQ_INPROG_PREFIX = "arq:in-progress:"
-_ARQ_QUEUE_PREFIX = "arq:"
+_ARQ_JOB_PREFIX = "arq:job:"
 
 
 _WORKER_TASKS: list = []  # Lifespan-Handles der Worker-Loop-Tasks
@@ -83,7 +89,17 @@ def _redis_settings():
 
 
 def queue_status() -> dict:
-    """Anstehende + laufende Jobs beider Prioritaets-Queues (§19.9)."""
+    """Anstehende + laufende Jobs beider Prioritaets-Queues (§19.9).
+
+    arq 0.28 Datenmodell (live verifiziert 22.12., Befund t_1a13195e):
+    - Wartend: Zset unter dem NACKTEN Queue-Namen (q_free/q_paid).
+    - Laufend: Einzel-Keys arq:in-progress:<job_id> (SET mit TTL) — es gibt
+      KEINE per-Queue-Zsets 'arq:in-progress:<queue>'.
+    - Ein laufender Job bleibt BIS ZUM ENDE im Queue-Zset (zrem erst in
+      finish_job, dort transaktional mit dem Result-Set): Die Queue-
+      Zuordnung laufender Jobs ist deshalb per zscore moeglich, und zcard
+      allein zaehlt wartende+laufende zusammen — running wird abgezogen.
+    """
     if not QUEUE_ENABLED:
         return {"enabled": False, "queued": 0, "running": 0,
                 "note": "REDIS_URL nicht gesetzt — Direktpfad aktiv"}
@@ -91,23 +107,56 @@ def queue_status() -> dict:
 
     r = redis_lib.from_url(REDIS_URL)
     pipe = r.pipeline(transaction=False)
-    pipe.zcard(_ARQ_QUEUE_PREFIX + _QUEUE_FREE)
-    pipe.zcard(_ARQ_QUEUE_PREFIX + _QUEUE_PAID)
-    free_q, paid_q = pipe.execute()
-    free_r = r.zcard(_ARQ_INPROG_PREFIX + _QUEUE_FREE)
-    paid_r = r.zcard(_ARQ_INPROG_PREFIX + _QUEUE_PAID)
+    pipe.zcard(_QUEUE_FREE)
+    pipe.zcard(_QUEUE_PAID)
+    free_gesamt, paid_gesamt = pipe.execute()
+    # Laufende Jobs: Einzel-Zaehl-Keys scannen (NICHT zcard auf Phantom-Keys).
+    # scan_iter liefert VOLLE Key-Namen — Praefix abtrennen, damit zscore die
+    # Job-ID gegen das Queue-Zset prueft.
+    laufend = sorted(
+        (k.decode() if isinstance(k, bytes) else str(k))[len(_ARQ_INPROG_PREFIX):]
+        for k in r.scan_iter(match=_ARQ_INPROG_PREFIX + "*", count=100))
+    free_r = paid_r = 0
+    for jid in laufend:
+        if r.zscore(_QUEUE_FREE, jid) is not None:
+            free_r += 1
+        elif r.zscore(_QUEUE_PAID, jid) is not None:
+            paid_r += 1
     return {
         "enabled": True,
-        "queued": free_q + paid_q,
-        "running": free_r + paid_r,
-        "queues": {"free": free_q, "paid": paid_q},
+        "queued": (free_gesamt - free_r) + (paid_gesamt - paid_r),
+        "running": len(laufend),
+        "queues": {"free": free_gesamt - free_r,
+                   "paid": paid_gesamt - paid_r},
         "in_progress": {"free": free_r, "paid": paid_r},
-        "jobs": [],
+        "jobs": [{"job_id": jid} for jid in laufend],
     }
 
 
+def _laufend_oder_wartet(r, job_id: str) -> dict | None:
+    """arq-0.28-Lage eines unerledigten Jobs: laufend/wartet — None sonst.
+
+    Laufend: Einzel-Key arq:in-progress:<job_id>. Wartet: Membership im
+    NACKTEN Queue-Zset (q_free/q_paid) — NICHT 'arq:q_free' (existiert nie,
+    Befund t_1a13195e).
+    """
+    if r.exists(_ARQ_INPROG_PREFIX + job_id):
+        return {"job_id": job_id, "status": "laufend"}
+    if (r.zscore(_QUEUE_FREE, job_id) is not None
+            or r.zscore(_QUEUE_PAID, job_id) is not None):
+        return {"job_id": job_id, "status": "wartet"}
+    return None
+
+
 def job_status(job_id: str) -> dict:
-    """Status eines Jobs: wartet/laufend/fertig/fehlgeschlagen/unbekannt."""
+    """Status eines Jobs: wartet/laufend/fertig/fehlgeschlagen/unbekannt.
+
+    'wartet' prueft die NACKTEN Queue-Zsets — der alte Code pruefte
+    'arq:q_free' (existiert nie) und meldete deshalb im Fenster zwischen
+    Enqueue und Worker-Pick 'unbekannt' (Befund 22.12., live 1x
+    beobachtet). Bleibt trotzdem nichts gefunden: kurze Doppelpruefung
+    (in-progress + Zsets + Payload), bevor 'unbekannt' gemeldet wird.
+    """
     if not QUEUE_ENABLED:
         return {"job_id": str(job_id), "enabled": False,
                 "note": "REDIS_URL nicht gesetzt — Direktpfad aktiv"}
@@ -148,11 +197,22 @@ def job_status(job_id: str) -> dict:
         elif ergebnis is not None:
             out["ergebnis"] = str(ergebnis)[:500]
         return out
-    if r.exists(_ARQ_INPROG_PREFIX + job_id):
-        return {"job_id": job_id, "status": "laufend"}
-    if (r.zscore(_ARQ_QUEUE_PREFIX + _QUEUE_FREE, job_id) is not None
-            or r.zscore(_ARQ_QUEUE_PREFIX + _QUEUE_PAID, job_id) is not None):
-        return {"job_id": job_id, "status": "wartet"}
+    out = _laufend_oder_wartet(r, job_id)
+    if out:
+        return out
+    # Doppelpruefung nur im Nicht-Gefunden-Pfad (Befund 22.12.): Enqueue
+    # ist atomar (Payload+Zset in einem MULTI), aber ein einzelner Lesezugriff
+    # kann in ein Restfenster fallen — einmal kurz nachsehen, bevor
+    # 'unbekannt' gemeldet wird. Kosten: 0.2 s nur im Ausnahme-Pfad.
+    time.sleep(0.2)
+    out = _laufend_oder_wartet(r, job_id)
+    if out:
+        return out
+    if r.exists(_ARQ_JOB_PREFIX + job_id):
+        # Payload vorhanden, weder Zset noch in-progress: Job dem System
+        # bekannt, Zustand im Uebergang — nicht 'unbekannt' melden.
+        return {"job_id": job_id, "status": "wartet",
+                "note": "Job-Payload vorhanden (Uebergangsfenster)"}
     return {"job_id": job_id, "status": "unbekannt"}
 
 
@@ -189,6 +249,33 @@ async def enqueue(func: str, *args, prio: str = "free", **kwargs) -> dict:
 
 # ---------------------------------------------------------------- Tasks
 
+def _setze_metering_ctx(user_id: str, objekt_id: str | None = None,
+                        workspace_id: str | None = None,
+                        quelle: str = "verfeinerung") -> str | None:
+    """v010 §06: Metering-Context für Queue-Jobs setzen.
+
+    Löst workspace_id aus dem Objekt, falls nicht explizit gegeben.
+    Gibt die aufgelöste workspace_id zurück (für Logging/Cleanup).
+    """
+    from . import llm, storage
+    ws_id = workspace_id
+    if not ws_id and objekt_id:
+        try:
+            obj = storage.lade_objekt(objekt_id)
+            # v010 §06: workspace_id kann top-level ODER in data stehen
+            # (Altbestand hat data.workspace_id, neue Objekte top-level)
+            ws_id = obj.get("workspace_id") or \
+                    (obj.get("data") or {}).get("workspace_id")
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        llm.set_metering_context(user_id=user_id, workspace_id=ws_id,
+                                 quelle=quelle, referenz=objekt_id)
+    except Exception:  # noqa: BLE001
+        pass
+    return ws_id
+
+
 
 async def task_verfeinerung(ctx: dict, objekt_id: str, user_id: str,
                             modell: str | None = None,
@@ -200,9 +287,13 @@ async def task_verfeinerung(ctx: dict, objekt_id: str, user_id: str,
 
 def _verfeinerung_body(ctx, objekt_id, user_id, modell=None, wunsch="") -> dict:
     """Sync-Body: Verfeinerung ausfuehren (Modell-Routing bleibt in generator)."""
-    from . import generator
+    from . import generator, llm
 
-    ergebnis = generator.verfeinere_objekt(objekt_id, wunsch)
+    _setze_metering_ctx(user_id, objekt_id, quelle="verfeinerung")
+    try:
+        ergebnis = generator.verfeinere_objekt(objekt_id, wunsch)
+    finally:
+        llm.clear_metering_context()
     log.info("task_verfeinerung objekt=%s user=%s modell=%s fertig",
              objekt_id, user_id, modell)
     return {"objekt": objekt_id,
@@ -265,13 +356,16 @@ def _verfeinerung_vollstaendig_body(ctx, objekt_id, user_id) -> dict:
     Ausnahme weiterreichen — arq markiert den Job 'fehlgeschlagen' und
     job_status() liefert beide Sichtbarkeiten aus.
     """
-    from . import generator
+    from . import generator, llm
 
+    _setze_metering_ctx(user_id, objekt_id, quelle="verfeinerung_voll")
     try:
         ergebnis = generator.verfeinern_vollstaendig(objekt_id)
     except Exception as e:  # noqa: BLE001 — Status zuerst, dann propagieren
         _setze_voll_status(objekt_id, "fehlgeschlagen", ctx=ctx, fehler=e)
         raise
+    finally:
+        llm.clear_metering_context()
     anzahl = ergebnis.get("anzahl_erzeugt", 0)
     _setze_voll_status(objekt_id, "fertig", ctx=ctx, anzahl_erzeugt=anzahl)
     log.info("task_verfeinerung_vollstaendig objekt=%s user=%s fertig: "
@@ -294,19 +388,23 @@ async def task_codegen(ctx: dict, objekt_id: str, user_id: str,
 
 def _codegen_body(ctx, objekt_id, user_id, modell=None) -> dict:
     """Sync-Body: Code-Gen inkl. Status-Update (wie post_generieren)."""
-    from . import generator
+    from . import generator, llm
 
-    obj = generator.storage.lade_objekt(objekt_id)
-    if obj.get("type") == "entscheidungstabelle":
-        ergebnis = generator.generiere_code_aus_tabelle(objekt_id)
-    else:
-        ergebnis = generator.generiere_code_allgemein(objekt_id)
+    _setze_metering_ctx(user_id, objekt_id, quelle="codegen")
     try:
-        generator.storage.update_objekt(objekt_id, {"status": "generiert"},
-                                        user="ki",
-                                        snapshot_action="codegen")
-    except ValueError:
-        pass
+        obj = generator.storage.lade_objekt(objekt_id)
+        if obj.get("type") == "entscheidungstabelle":
+            ergebnis = generator.generiere_code_aus_tabelle(objekt_id)
+        else:
+            ergebnis = generator.generiere_code_allgemein(objekt_id)
+        try:
+            generator.storage.update_objekt(objekt_id, {"status": "generiert"},
+                                            user="ki",
+                                            snapshot_action="codegen")
+        except ValueError:
+            pass
+    finally:
+        llm.clear_metering_context()
     log.info("task_codegen objekt=%s user=%s modell=%s fertig",
              objekt_id, user_id, modell)
     return {"objekt": objekt_id, "status": "generiert", "roh": ergebnis}
@@ -335,11 +433,11 @@ def _import_laufen_body(ctx, wurzel_id, dateipfad, user_id) -> dict:
     """
     from pathlib import Path
 
-    from . import import_handler
-    from . import storage
+    from . import import_handler, llm, storage
 
-    pfad = Path(dateipfad)
+    _setze_metering_ctx(user_id, wurzel_id, quelle="import")
     try:
+        pfad = Path(dateipfad)
         import_handler._phasiert_import_laufen(wurzel_id, pfad)
         obj = import_handler.storage.lade_objekt(wurzel_id)
         data = obj.get("data") or {}
@@ -349,10 +447,10 @@ def _import_laufen_body(ctx, wurzel_id, dateipfad, user_id) -> dict:
             import_handler.storage.update_objekt(
                 wurzel_id, {"data": data}, user="ki", snapshot_action="import")
     except storage.ObjektNichtGefunden:
-        # Wurzel fehlt (Randfall): Job sauber beenden, nicht als Queue-Fehler
-        # rauschen lassen — der Endpoint validiert die Existenz vorher.
         log.warning("task_import_laufen: Wurzel fehlt: %s", wurzel_id)
         raise
+    finally:
+        llm.clear_metering_context()
     log.info("task_import_laufen wurzel=%s pfad=%s user=%s fertig",
              wurzel_id, dateipfad, user_id)
     return {"wurzel_id": wurzel_id, "pfad": dateipfad, "status": "fertig"}
@@ -392,9 +490,12 @@ async def task_chat_antwort(ctx: dict, session_id: str, workspace_id: str,
     """
     import json as _json
 
-    from . import a2a_client, database
+    from . import a2a_client, database, llm
     from .routers import chat_v008
 
+    # v010 §06: Metering-Context für Chat-Jobs (A2A-Sidecar-Pfad)
+    llm.set_metering_context(user_id=user_id, workspace_id=workspace_id,
+                             quelle="chat", referenz=str(session_id))
     # 1) Schema für den Workspace lösen
     schema = await database.workspace_schema_name(workspace_id)
     if schema == database._SHARED_DATA_SCHEMA:

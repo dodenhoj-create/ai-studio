@@ -26,6 +26,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import ReactECharts from 'echarts-for-react'
 import {
   api, type WorkspaceInfoAntwort, type UsageTag, type WorkspaceUsageAntwort,
+  type WorkspaceCredits,
 } from './api'
 
 const BTN: React.CSSProperties = {
@@ -65,6 +66,7 @@ export default function BillingPage({ onZurueck }: { onZurueck?: () => void }) {
     () => localStorage.getItem('ki-dev-active-workspace') || '')
   const [info, setInfo] = useState<WorkspaceInfoAntwort | null>(null)
   const [usage, setUsage] = useState<WorkspaceUsageAntwort | null>(null)
+  const [credits, setCredits] = useState<WorkspaceCredits | null>(null)
   const [tage, setTage] = useState(14)
   const [laedt, setLaedt] = useState(true)
   const [fehler, setFehler] = useState('')
@@ -104,6 +106,13 @@ export default function BillingPage({ onZurueck }: { onZurueck?: () => void }) {
         setUsage(u)
       } catch {
         setUsage(null)  // Usage 501 (PG-Setup) → Chart-Hinweis statt Crash
+      }
+      // v010 §06: Kredit-Kontingent (Euro) — echte Daten aus dem Ledger
+      try {
+        const c = await api.workspaceCredits(wid)
+        setCredits(c)
+      } catch {
+        setCredits(null)  // non-fatal — Credit-Karte fällt auf Legacy zurück
       }
     } catch (e) {
       setFehler(e instanceof Error ? e.message : String(e))
@@ -177,9 +186,14 @@ export default function BillingPage({ onZurueck }: { onZurueck?: () => void }) {
   }, [ws])
 
   const creditsProzent = useMemo(() => {
+    // v010 §06: Euro-Kontingent aus dem Credits-Endpoint bevorzugen
+    if (credits && credits.monthly_total > 0) {
+      return Math.max(0, Math.min(100,
+        (credits.total_remaining / credits.monthly_total) * 100))
+    }
     if (!ws || !ws.credits_total) return 0
     return Math.max(0, Math.min(100, (ws.credits_remaining / ws.credits_total) * 100))
-  }, [ws])
+  }, [ws, credits])
 
   const hatVerbrauch = useMemo(() =>
     (usage?.tage_series ?? []).some(p => p.total_tokens > 0),
@@ -236,8 +250,17 @@ export default function BillingPage({ onZurueck }: { onZurueck?: () => void }) {
                 </div>
                 <div style={{ fontSize: 22, fontWeight: 700, marginBottom: 4 }}
                   data-testid="billing-credits">
-                  {ws.credits_remaining.toLocaleString('de-DE')} / {ws.credits_total.toLocaleString('de-DE')}
+                  {credits
+                    ? <>{credits.total_remaining.toFixed(2)} € von {credits.monthly_total.toFixed(0)} € KI-Kontingent</>
+                    : <>{ws.credits_remaining.toLocaleString('de-DE')} / {ws.credits_total.toLocaleString('de-DE')}</>}
                 </div>
+                {credits && (
+                  <div style={{ fontSize: 11.5, color: '#6b7280', marginBottom: 6 }}>
+                    Monatlich: {credits.monthly_remaining.toFixed(2)} € ·
+                    Top-Up: {credits.topup_remaining.toFixed(2)} € ·
+                    Verbrauch: {credits.verbraucht_eur.toFixed(2)} € ({credits.verbraucht_tokens.toLocaleString('de-DE')} Tokens){credits.reset_date ? ` · Reset: ${credits.reset_date}` : ''}
+                  </div>
+                )}
                 <div style={{
                   height: 8, borderRadius: 4, background: '#23262c', marginBottom: 4,
                   maxWidth: 560,

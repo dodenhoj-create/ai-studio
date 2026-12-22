@@ -2773,6 +2773,10 @@ def generiere_deployment_stack(wurzel_id: str) -> dict:
     5. Legt die code-Objekte an und validiert die Compose-Datei
     
     Rückgabe: {wurzel, design, modul, objekte, validierung, modus}
+    
+    Idempotenz (§7.5): Ein WIEDERHOLTER Lauf findet design, modul und alle
+    Deployment-Kinder wieder (Titel + Stempel data.herkunft) und
+    überschreibt sie in-place statt neue Objekte anzulegen.
     """
     obj = storage.lade_objekt(wurzel_id)
     
@@ -2942,9 +2946,37 @@ Antworte NUR mit JSON:
         )
         modus = "fallback"
     
-    # 8. Code-Objekte anlegen (unter dem modul)
+    # 8. Code-Objekte anlegen oder in-place überschreiben (unter dem modul).
+    # Idempotenz (§7.5): ein WIEDERHOLTER Lauf findet die Deployment-Children
+    # des ersten Laufs (gleicher Titel + Stempel data.herkunft unter demselben
+    # modul) und überschreibt sie in-place — Symmetrie zum existing_compose-
+    # Pfad. Vorher legte JEDER Lauf neue code-Objekte unter demselben modul
+    # an (Doppelkinder, t_4eb93f2d).
+    bestehende_kinder: dict = {}
+    for kind_obj in storage.projekt_teilbaum(wurzel_id):
+        if (kind_obj.get("type") == "code"
+                and kind_obj.get("parent") == modul_id
+                and (kind_obj.get("data") or {}).get("herkunft")
+                    == "deployment-konsolidierung"):
+            bestehende_kinder.setdefault(kind_obj.get("title") or "",
+                                         kind_obj)
+    
     def _code_kind(titel: str, inhalt: str, sprache: str, datei: str) -> dict:
-        """code-Objekt unter dem modul anlegen, Datei schreiben."""
+        """Deployment-Child anlegen oder bestehendes in-place überschreiben."""
+        bestehend = bestehende_kinder.get(titel)
+        if bestehend:
+            data = dict(bestehend.get("data") or {})
+            data["code"] = inhalt
+            data["sprache"] = sprache
+            data["herkunft"] = "deployment-konsolidierung"
+            storage.update_objekt(bestehend["id"], {"data": data,
+                                                    "status": "generiert"},
+                                  user="ki", propagieren=False)
+            pfad = storage.generierte_datei_schreiben(bestehend["id"], datei,
+                                                       inhalt)
+            _setze_code_pfad(bestehend["id"], pfad, sprache,
+                             snapshot_action=snapshot_mod.AKTION_CODEGEN)
+            return storage.lade_objekt(bestehend["id"])
         kind = storage.neues_objekt(
             type_="code", title=titel, parent=modul_id,
             beschreibung=(f"Deployment-Stack-Komponente, konsolidiert aus "

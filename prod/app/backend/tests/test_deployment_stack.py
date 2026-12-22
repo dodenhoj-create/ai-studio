@@ -209,6 +209,99 @@ def test_deployment_stack_ueberschreibt_nicht_validiertes(temp_dir, mock_llm):
     assert erg2["objekte"]["docker-compose.yml"] == compose1_id
 
 
+def test_deployment_stack_idempotent_bei_unvalidiertem_compose(
+        temp_dir, mock_llm, monkeypatch):
+    """Wiederholter Lauf mit UNvalidiertem Compose konsolidiert IN-PLACE
+    (t_4eb93f2d): gleiche Objekt-IDs, keine Doppelkinder unter dem modul,
+    neue Inhalte wirklich überschrieben.
+
+    Live-Situation: im aistudio-test-Container schlägt die Compose-
+    Validierung fehl (kein docker) -> data.validated fehlt -> der 2. Lauf
+    läuft in die volle Konsolidierung statt früh zurückzukehren. Vorher
+    legte _code_kind dabei JEDEM Lauf 4 neue code-Objekte an (Doppelkinder).
+    """
+    idee = storage.neues_objekt("idee", "Idempotenz-Test")
+    erg1 = generator.generiere_deployment_stack(idee["id"])
+    assert erg1["modus"] == "llm"
+
+    # data.validated entfernen -> 2. Lauf geht in die volle Konsolidierung
+    compose_id = erg1["objekte"]["docker-compose.yml"]
+    compose_data = dict(storage.lade_objekt(compose_id).get("data") or {})
+    compose_data.pop("validated", None)
+    storage.update_objekt(compose_id, {"data": compose_data},
+                          user="ki", propagieren=False)
+
+    # 2. Lauf mit ANDERER LLM-Antwort: beweist, dass die Inhalte
+    # tatsächlich in-place überschrieben wurden (nicht nur IDs gleich).
+    andere = dict(MOCK_LLM_ANTWORT)
+    andere["app_py"] = "# app.py v2\nprint('neu')"
+    andere["env_example"] = "APP_PORT=9090\n"
+    monkeypatch.setattr(generator, "chat_json", lambda *a, **kw: andere)
+
+    erg2 = generator.generiere_deployment_stack(idee["id"])
+
+    assert erg2["modus"] == "llm"
+    # GLEICHE IDs wie im 1. Lauf — in-place überschrieben, nicht neu
+    assert erg2["objekte"] == erg1["objekte"]
+    assert erg2["design"] == erg1["design"]
+    assert erg2["modul"] == erg1["modul"]
+
+    # Keine Doppelkinder: exakt 5 Deployment-Children unter dem modul
+    dep_kinder = [o for o in storage.projekt_teilbaum(idee["id"])
+                  if o.get("type") == "code"
+                  and o.get("parent") == erg2["modul"]
+                  and (o.get("data") or {}).get("herkunft")
+                  == "deployment-konsolidierung"]
+    assert len(dep_kinder) == 5
+
+    # Neue Inhalte stehen wirklich in den wiederverwendeten Objekten
+    app_obj = storage.lade_objekt(erg2["objekte"]["app.py"])
+    assert (app_obj.get("data") or {}).get("code") == "# app.py v2\nprint('neu')"
+    assert app_obj.get("status") == "generiert"
+    env_obj = storage.lade_objekt(erg2["objekte"][".env.example"])
+    # env_example wird vor dem Speichern gestrippt (wie in der Funktion)
+    assert (env_obj.get("data") or {}).get("code") == "APP_PORT=9090"
+
+    # Compose wurde ebenfalls in-place überschrieben (gleiche ID)
+    assert erg2["objekte"]["docker-compose.yml"] == compose_id
+    compose2_data = storage.lade_objekt(compose_id).get("data") or {}
+    assert compose2_data.get("validated") is True
+
+
+def test_deployment_stack_ueberspringt_fremde_code_kinder(temp_dir, mock_llm):
+    """Fremde code-Objekte unter demselben Titel werden NICHT überschrieben
+    (der Existenz-Check matcht Titel + Stempel data.herkunft)."""
+    idee = storage.neues_objekt("idee", "Test-App")
+    erg1 = generator.generiere_deployment_stack(idee["id"])
+
+    # Fremdes (nicht-gestempeltes) code-Objekt unter dem modul anlegen,
+    # das zufällig denselben Titel wie eine Stack-Komponente trägt
+    storage.neues_objekt(
+        "code", "app.py", parent=erg1["modul"],
+        beschreibung="Vom Nutzer gepflegtes eigenes Modul.",
+        data={"code": "# eigenes modul", "sprache": "python"})
+
+    compose_id = erg1["objekte"]["docker-compose.yml"]
+    compose_data = dict(storage.lade_objekt(compose_id).get("data") or {})
+    compose_data.pop("validated", None)
+    storage.update_objekt(compose_id, {"data": compose_data},
+                          user="ki", propagieren=False)
+
+    erg2 = generator.generiere_deployment_stack(idee["id"])
+
+    # Das gestempelte app.py wurde in-place überschrieben (gleiche ID)
+    assert erg2["objekte"]["app.py"] == erg1["objekte"]["app.py"]
+    # Das fremde app.py blieb unangetastet
+    fremd = [o for o in storage.projekt_teilbaum(idee["id"])
+             if o.get("type") == "code"
+             and o.get("parent") == erg2["modul"]
+             and o.get("title") == "app.py"
+             and (o.get("data") or {}).get("herkunft")
+             != "deployment-konsolidierung"]
+    assert len(fremd) == 1
+    assert (fremd[0].get("data") or {}).get("code") == "# eigenes modul"
+
+
 def test_deployment_stack_beruecksichtigt_source_files(temp_dir, mock_llm):
     """source_files der Wurzel werden im Prompt berücksichtigt."""
     idee = storage.neues_objekt(

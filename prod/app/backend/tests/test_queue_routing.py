@@ -349,3 +349,154 @@ def test_task_vollstaendig_body_fehlerpfad_stempelt_und_reicht_weiter(client,
     assert "Modell ollama-cloud offline" in stempel["fehler"]
     assert stempel["job_id"] == "job-stempel-2"
     assert storage.lade_objekt(obj["id"])["data"]["fachinhalt"] == "wichtig"
+
+
+# ------------------------------------- Status-Aggregat: arq-0.28-Layout
+# (Befund t_1a13195e: 'arq:q_free'/'arq:in-progress:q_free' existieren nie —
+# Queue-Zsets liegen NACKT unter q_free/q_paid, laufende Jobs sind Einzel-Keys
+# arq:in-progress:<job_id>. Netzwerkfrei ueber einen Redis-Stub.)
+
+
+class _FakeQueueRedis:
+    """Redis-Stub im arq-0.28-Layout: nackte Queue-Zsets + Einzel-Keys."""
+
+    def __init__(self, zsets=None, in_progress=(), payloads=(), blobs=None):
+        self._zsets = zsets or {}
+        self._keys = {f"arq:in-progress:{j}" for j in in_progress}
+        self._keys |= {f"arq:job:{j}" for j in payloads}
+        self._blobs = blobs or {}
+
+    def pipeline(self, transaction=False):
+        return _FakePipe(self)
+
+    def zcard(self, name):
+        return len(self._zsets.get(name, {}))
+
+    def zscore(self, name, member):
+        return self._zsets.get(name, {}).get(member)
+
+    def scan_iter(self, match=None, count=None):
+        import fnmatch
+        for k in sorted(self._keys):
+            if match is None or fnmatch.fnmatch(k, match):
+                yield k.encode()
+
+    def exists(self, *names):
+        return sum(1 for n in names if n in self._keys)
+
+    def get(self, name):
+        return self._blobs.get(name)
+
+
+class _FakePipe:
+    def __init__(self, fake):
+        self._fake = fake
+        self._ops = []
+
+    def zcard(self, name):
+        self._ops.append(name)
+
+    def execute(self):
+        return [self._fake.zcard(n) for n in self._ops]
+
+
+def _patche_redis(monkeypatch, fake):
+    """queue_status/job_status auf den Stub lenken (from_url + QUEUE_ENABLED)."""
+    import redis as redis_lib
+    monkeypatch.setattr(queue, "QUEUE_ENABLED", True)
+    monkeypatch.setattr(redis_lib, "from_url", lambda *a, **k: fake)
+
+
+def test_queue_status_zaehlt_wartende_und_laufende(monkeypatch):
+    """Laufender Job bleibt im Queue-Zset + hat Einzel-Key: running=1,
+    queued=Zset minus laufende — die alte Phantom-Key-Zaehlung war immer 0."""
+    fake = _FakeQueueRedis(
+        zsets={"q_free": {"j-wartet-a": 1.0, "j-laeuft": 2.0},
+               "q_paid": {"j-wartet-paid": 3.0}},
+        in_progress=("j-laeuft",))
+    _patche_redis(monkeypatch, fake)
+    s = queue.queue_status()
+    assert s["enabled"] is True
+    assert s["running"] == 1
+    assert s["queued"] == 2
+    assert s["queues"] == {"free": 1, "paid": 1}
+    assert s["in_progress"] == {"free": 1, "paid": 0}
+    assert s["jobs"] == [{"job_id": "j-laeuft"}]
+
+
+def test_queue_status_ohne_redis_direktpfad(monkeypatch):
+    monkeypatch.setattr(queue, "QUEUE_ENABLED", False)
+    assert queue.queue_status() == {
+        "enabled": False, "queued": 0, "running": 0,
+        "note": "REDIS_URL nicht gesetzt — Direktpfad aktiv"}
+
+
+def test_job_status_wartet_im_enqueue_pick_fenster(monkeypatch):
+    """Der tote 'arq:q_free'-Key machte 'wartet' unerreichbar und lieferte im
+    Enqueue→Pick-Fenster 'unbekannt' (Befund 22.12.) — Fix: nacktes Zset."""
+    fake = _FakeQueueRedis(zsets={"q_free": {"job-frisch": 1.0}})
+    _patche_redis(monkeypatch, fake)
+    assert queue.job_status("job-frisch") == {"job_id": "job-frisch",
+                                              "status": "wartet"}
+
+
+def test_job_status_laufend_ueber_einzelkey(monkeypatch):
+    fake = _FakeQueueRedis(zsets={"q_free": {"job-run": 1.0}},
+                           in_progress=("job-run",))
+    _patche_redis(monkeypatch, fake)
+    assert queue.job_status("job-run") == {"job_id": "job-run",
+                                           "status": "laufend"}
+
+
+def test_job_status_unbekannt_erst_nach_doppelpruefung(monkeypatch):
+    """Unbekannte job_id: 'unbekannt' — erst nach der kurzen Doppelpruefung."""
+    fake = _FakeQueueRedis()
+    _patche_redis(monkeypatch, fake)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    assert queue.job_status("job-gibts-nicht") == {"job_id": "job-gibts-nicht",
+                                                  "status": "unbekannt"}
+
+
+def test_job_status_payload_im_uebergang_gilt_als_wartet(monkeypatch):
+    """Payload vorhanden, weder Zset noch in-progress: 'wartet' + Hinweis
+    statt 'unbekannt' — das Uebergangsfenster verliert seinen Fehler-Charakter."""
+    fake = _FakeQueueRedis(payloads=("job-uebergang",))
+    _patche_redis(monkeypatch, fake)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    z = queue.job_status("job-uebergang")
+    assert z["status"] == "wartet"
+    assert z["job_id"] == "job-uebergang"
+    assert z.get("note")
+
+
+def test_job_status_fertig_aus_result_blob(monkeypatch):
+    """fertig-Pfad gegen echten arq-Result-Blob (serialize_result)."""
+    from arq.jobs import serialize_result
+    blob = serialize_result(
+        function="task_verfeinerung", args=(), kwargs={}, job_try=1,
+        enqueue_time_ms=1700000000000, success=True,
+        result={"objekt": "o1", "erzeugt": 2},
+        start_ms=1700000000000, finished_ms=1700000000500,
+        ref="t", queue_name="q_free", job_id="job-fertig")
+    fake = _FakeQueueRedis(blobs={"arq:result:job-fertig": blob})
+    _patche_redis(monkeypatch, fake)
+    z = queue.job_status("job-fertig")
+    assert z["status"] == "fertig"
+    assert z["function"] == "task_verfeinerung"
+    assert "objekt" in z["ergebnis"]
+
+
+def test_job_status_fehlgeschlagen_mit_fehlertext(monkeypatch):
+    """fehlgeschlagen-Pfad: success=False + Exception-Text (§19.9-Vertrag)."""
+    from arq.jobs import serialize_result
+    blob = serialize_result(
+        function="task_verfeinerung", args=(), kwargs={}, job_try=1,
+        enqueue_time_ms=1700000000000, success=False,
+        result=RuntimeError("Modell offline (429)"),
+        start_ms=1700000000000, finished_ms=1700000000500,
+        ref="t", queue_name="q_free", job_id="job-kaputt")
+    fake = _FakeQueueRedis(blobs={"arq:result:job-kaputt": blob})
+    _patche_redis(monkeypatch, fake)
+    z = queue.job_status("job-kaputt")
+    assert z["status"] == "fehlgeschlagen"
+    assert "Modell offline" in z["fehler"]

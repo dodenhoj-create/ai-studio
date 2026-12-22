@@ -651,3 +651,40 @@ DROP TRIGGER IF EXISTS trg_eam_audit_business_events ON {SCHEMA}.architecture_no
 CREATE TRIGGER trg_eam_audit_business_events
 AFTER INSERT OR UPDATE ON {SCHEMA}.architecture_nodes
 FOR EACH ROW EXECUTE FUNCTION {SCHEMA}.trg_fn_eam_audit_business_events();
+
+-- =====================================================================================
+-- File-Storage (Migration 0025, AD-v009-07): RE-Upload pro Workspace
+-- =====================================================================================
+CREATE TABLE IF NOT EXISTS {SCHEMA}.file_storage (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    workspace_id     UUID NOT NULL,
+    objekt_id        TEXT NOT NULL,
+    storage_key       TEXT NOT NULL,
+    virtual_path      TEXT NOT NULL DEFAULT 'input/',
+    filename          VARCHAR(255) NOT NULL,
+    sha256_hash       CHAR(64) NOT NULL,
+    mime_type         VARCHAR(100),
+    detected_type     VARCHAR(50),
+    size_bytes        BIGINT NOT NULL DEFAULT 0,
+    analyse_status    VARCHAR(20) NOT NULL DEFAULT 'bereit',
+    analyse_error     TEXT,
+    link_art          VARCHAR(30) NOT NULL DEFAULT 'source_document',
+    uploaded_by       UUID,
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    analysed_at       TIMESTAMPTZ,
+    UNIQUE(workspace_id, objekt_id, virtual_path, filename)
+);
+
+-- Objekt-Existenz prueft der App-Code (main.py _pruefe_file_objekt_zugriff,
+-- Konzept 14a §12): EAM-UUIDs via architecture_nodes-Lookup, KI-String-IDs
+-- via §19.3. Kein FK mehr — file_storage.objekt_id ist TEXT (Migration 0028).
+
+CREATE INDEX IF NOT EXISTS file_storage_objekt_idx
+    ON {SCHEMA}.file_storage (objekt_id);
+CREATE INDEX IF NOT EXISTS file_storage_hash_idx
+    ON {SCHEMA}.file_storage (workspace_id, sha256_hash);
+
+ALTER TABLE {SCHEMA}.file_storage ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS tenant_isolation ON {SCHEMA}.file_storage;
+CREATE POLICY tenant_isolation ON {SCHEMA}.file_storage
+    USING (workspace_id = current_setting('app.current_workspace_id', true)::uuid);

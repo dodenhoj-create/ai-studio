@@ -929,6 +929,16 @@ async function req<T>(pfad: string, init?: RequestInit): Promise<T> {
     clearAuthToken()
     window.dispatchEvent(new Event('ki-auth-unauthorized'))
   }
+  // v010 §06: 402 Payment Required — KI-Kontingent aufgebraucht.
+  // Globaler Event für den 402-Upgrade-Dialog (BillingPage fängt ihn ab).
+  if (r.status === 402) {
+    const text = await r.text().catch(() => r.statusText)
+    window.dispatchEvent(new CustomEvent('ki-payment-required', {
+      detail: { message: fehlermeldung(402, text) }
+    }))
+    const text2 = await r.clone().text().catch(() => r.statusText)
+    throw new Error(fehlermeldung(402, text2))
+  }
   if (!r.ok) {
     const text = await r.text().catch(() => r.statusText)
     throw new Error(fehlermeldung(r.status, text))
@@ -1756,6 +1766,33 @@ export interface WorkspaceUsageAntwort {
   tage_series: UsageTag[]
 }
 
+/** v010 §06: Credit-Kontingent-Status (GET /api/auth/workspaces/{id}/credits). */
+export interface WorkspaceCredits {
+  tier: string
+  monthly_remaining: number
+  topup_remaining: number
+  monthly_total: number
+  verbraucht_eur: number
+  verbraucht_tokens: number
+  anzahl_buchungen: number
+  reset_date: string | null
+  total_remaining: number
+}
+
+/** v010 §06: Admin-Usage-Zeile (GET /api/admin/usage). */
+export interface AdminUsageWorkspace {
+  workspace_id: string
+  workspace_name: string
+  tier: string
+  owner_user_id: string | null
+  monthly_remaining: number
+  topup_remaining: number
+  monthly_total: number
+  verbraucht_eur: number
+  verbraucht_tokens: number
+  anzahl_buchungen: number
+}
+
 /** GET /api/auth/workspaces/{id}/lifecycle — Lifecycle-Status (Phase 4). */
 export interface WorkspaceLifecycleMail {
   etappe: number
@@ -2308,6 +2345,15 @@ export const api = {
   workspaceUsage: (workspaceId: string, tage: number) =>
     req<WorkspaceUsageAntwort>(
       `/api/auth/workspaces/${encodeURIComponent(workspaceId)}/usage?tage=${tage}`),
+
+  /** v010 §06: GET /api/auth/workspaces/{id}/credits — Kontingent-Balken. */
+  workspaceCredits: (workspaceId: string) =>
+    req<WorkspaceCredits>(
+      `/api/auth/workspaces/${encodeURIComponent(workspaceId)}/credits`),
+
+  /** v010 §06: GET /api/admin/usage — kumulierter Verbrauch (Admin-Sicht). */
+  adminUsage: () =>
+    req<{ workspaces: AdminUsageWorkspace[] }>('/api/admin/usage'),
 
   // ------------------------------------------- Workspace-Lifecycle (Phase 4)
 
