@@ -38,6 +38,17 @@ Um einen harten Bruch zwischen den 5 Hauptstufen zu vermeiden und organisches Wa
 
 > **Hinweis Token-Kontingente:** Die Inklusiv-Kontingente sind in Julyve-Credits zu Kundenpreisen angegeben. Die Umrechnung in Provider-Tokens erfolgt über die Julyve-eigene Kalkulation (Routing, Caching, Marge), sodass kein Verlust je Tier entsteht.
 
+**Kalkulations-Tabelle (verbindlich, implementiert in `token_tracker.py`):**
+
+| Parameter | Wert | Begründung |
+|---|---|---|
+| Blended Provider-Kosten | ~€4,00 / 1M Tokens | Mistral EU GLM: ~€2/M Input + ~€6/M Output → ~€4/M blended |
+| Julyve-Marge | 1,5× | Routing, Caching, Overhead, Gewinn — kein Verlust je Tier |
+| **Verrechnungs-Preis** | **€6,00 / 1M Tokens** (= €0,006 / 1K) | `PRICE_PER_1K_TOKENS_EUR`, ENV-override `KI_PRICE_PER_1K_TOKENS_EUR` |
+| Free-Tier-Äquivalent | 20 € ≈ 3,3M Tokens ≈ 66–333 LLM-Calls | je nach Prompt-Größe (2K–50K Tokens/Call) |
+
+Umrechnung: `credits_eur = total_tokens × 0,006 / 1000`, gerundet auf 4 Nachkommastellen (NUMERIC(12,4)).
+
 ### 5.4 Atomares Micro-Cent-Credit-Ledger (`NUMERIC(12,4)`) & BYOK-Freistellung
 
 1. **Präzise Abrechnung:** `workspaces.credits_monthly_remaining` (monatliches Inklusiv-Kontingent, Reset am Billing-Stichtag) und `workspaces.credits_topup_remaining` (zugekauftes Top-Up-Guthaben) sind als `NUMERIC(12,4)` (Euro-Credits mit 4 Nachkommastellen) definiert. Jede Buchung (aus `💬 Chat` via A2A, `⚡ AI Studio` oder RE-Konsolidierung) wird unveränderlich in `julyve_enterprise.workspace_credit_ledger` protokolliert.
