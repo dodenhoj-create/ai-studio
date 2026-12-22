@@ -412,7 +412,7 @@ function ChatView({ aktiv }: { aktiv: boolean }) {
     }
   }, [wsId])
 
-  // ---------- Senden (§2.3)
+  // ---------- Senden (§2.3) — async via Queue (Befund 22.12.)
   const senden = useCallback(async () => {
     const text = eingabe.trim()
     if (!text || beschaeftigt) return
@@ -439,30 +439,60 @@ function ChatView({ aktiv }: { aktiv: boolean }) {
       setNachrichten(prev => [...prev, { key: `user-${Date.now()}`, rolle: 'user', text }])
       setEingabe('')
       void titelisiereFallsNeu(sid, text)
-      // 4) Streaming-Versuch, sonst blocking A2A-Message
+
+      // 4) Streaming-Versuch (SSE, §3.1) — nur für Kurzläufer viable.
+      //    Bei Langläufern (>30s ohne Token) bricht der Timeout ab und
+      //    der Blocking-Endpoint übernimmt mit Queue-Polling.
       const ok = await sendeStreaming(sid, text)
       if (!ok) {
+        // 5) Blocking-Endpoint — gibt {queued: true, job_id} zurück wenn
+        //    Queue aktiv (Befund 22.12.): Client pollt /api/queue/jobs/{job_id},
+        //    lädt bei 'fertig' den Verlauf neu. Ohne Queue: synchrone Antwort.
         const r = await api.chatNachricht(sid, wsId, text)
-        setNachrichten(prev => {
-          const ohneOptimistisch = prev.filter(n => n.rolle !== 'user')
-          const serverSeite: AngezeigteNachricht[] = [{
-            key: r.user_message.id, rolle: 'user',
-            text: r.user_message.content_markdown, meta: r.user_message.message_meta,
-          }]
-          if (r.sidecar_message) {
-            serverSeite.push({
-              key: r.sidecar_message.id, rolle: 'sidecar',
-              text: r.sidecar_message.content_markdown, meta: r.sidecar_message.message_meta,
+        if (r.queued && r.job_id) {
+          // Pending-Indicator
+          const pendingKey = `pending-${Date.now()}`
+          setNachrichten(prev => [...prev, {
+            key: pendingKey, rolle: 'pending',
+            text: 'Sidecar arbeitet (Async-Job)…',
+          }])
+          // Poll-Schleife via api.queueWarten (§19.9 — existierender Helper)
+          try {
+            const finalStatus = await api.queueWarten(r.job_id, {
+              IntervallMs: 3000,
+              maxMs: 1_800_000,  // 30 min max
             })
+            if (finalStatus.status === 'fehlgeschlagen') {
+              setFehler(`Sidecar-Job fehlgeschlagen: ${finalStatus.fehler ?? 'unbekannt'}`)
+            }
+          } catch (e) {
+            setFehler(e instanceof Error ? e.message : String(e))
           }
-          if (r.system_message) {
-            serverSeite.push({
-              key: r.system_message.id, rolle: 'system',
-              text: r.system_message.content_markdown, meta: r.system_message.message_meta,
-            })
-          }
-          return [...ohneOptimistisch, ...serverSeite]
-        })
+          // Verlauf neu laden — der Job hat die Sidecar-Antwort in chat_messages gespeichert
+          setNachrichten(prev => prev.filter(n => n.key !== pendingKey))
+          await ladeVerlauf(sid)
+        } else {
+          setNachrichten(prev => {
+            const ohneOptimistisch = prev.filter(n => n.rolle !== 'user')
+            const serverSeite: AngezeigteNachricht[] = [{
+              key: r.user_message.id, rolle: 'user',
+              text: r.user_message.content_markdown, meta: r.user_message.message_meta,
+            }]
+            if (r.sidecar_message) {
+              serverSeite.push({
+                key: r.sidecar_message.id, rolle: 'sidecar',
+                text: r.sidecar_message.content_markdown, meta: r.sidecar_message.message_meta,
+              })
+            }
+            if (r.system_message) {
+              serverSeite.push({
+                key: r.system_message.id, rolle: 'system',
+                text: r.system_message.content_markdown, meta: r.system_message.message_meta,
+              })
+            }
+            return [...ohneOptimistisch, ...serverSeite]
+          })
+        }
       }
       setTimeout(() => void ladeSessions(), 400)
     } catch (e) {
@@ -470,7 +500,7 @@ function ChatView({ aktiv }: { aktiv: boolean }) {
     } finally {
       setBusy(false)
     }
-  }, [eingabe, beschaeftigt, aktiveSession, wsId, uploads, sendeStreaming, ladeSessions, titelisiereFallsNeu])
+  }, [eingabe, beschaeftigt, aktiveSession, wsId, uploads, sendeStreaming, ladeSessions, ladeVerlauf, titelisiereFallsNeu])
 
   // ---------- Umbenennen / Löschen
   const speichereRename = useCallback(async (sid: string) => {

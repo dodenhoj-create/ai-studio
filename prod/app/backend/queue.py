@@ -371,6 +371,105 @@ def _import_body(ctx, dateipfad, user_id, format_="auto") -> dict:
     return {"pfad": dateipfad, "wurzel_id": wurzel_id, "format": format_}
 
 
+# ---------------------------------------------------------------- Chat (§3.1 async)
+
+
+async def task_chat_antwort(ctx: dict, session_id: str, workspace_id: str,
+                            user_id: str, nachricht: str,
+                            a2a_zustand_json: str,
+                            anhaenge_meta_json: str) -> dict:
+    """arq-Job: Sidecar-Chat-Antwort asynchron ermitteln (Befund 22.12.).
+
+    Der synchrone Chat-Endpoint (POST /api/chat/sessions/{id}/message) überlebte
+    die ~180 s Gateway-Zeitgrenze nicht: HTTP 502, der Sidecar-Agent bricht mitten
+    in der Arbeit ab (Objekte anlegen, Code ausführen) — 0 Ergebnisse, der User
+    sieht nur einen Gateway-Fehler ohne Kontext.
+
+    Dieser Job kapselt den A2A-Call im Worker: der Endpoint gibt sofort
+    {queued: true, job_id} zurück, der Client pollt /api/queue/jobs/{job_id}.
+    Der Job läuft im selben Prozess (shared event loop + DB-Pool); nur der
+    sync-httpx-A2A-Call wird in asyncio.to_thread ausgelagert.
+    """
+    import json as _json
+
+    from . import a2a_client, database
+    from .routers import chat_v008
+
+    # 1) Schema für den Workspace lösen
+    schema = await database.workspace_schema_name(workspace_id)
+    if schema == database._SHARED_DATA_SCHEMA:
+        raise RuntimeError(f"Unbekannter Workspace: {workspace_id}")
+    await chat_v008._sichere_chat_tabellen(schema)
+    pool = await database.get_pool()
+    if pool is None:
+        raise RuntimeError("PostgreSQL-Pool nicht verfügbar")
+
+    a2a_zustand = _json.loads(a2a_zustand_json) if a2a_zustand_json else {}
+    anhaenge = _json.loads(anhaenge_meta_json) if anhaenge_meta_json else []
+
+    # 2) A2A-Nachricht aufbauen (KOMPAKT_PROMPT bei erster Nachricht)
+    anhang_block = chat_v008._anhaenge_kontext_block(anhaenge) if anhaenge else ""
+    if not a2a_zustand.get("intro_sent"):
+        text_send = f"{chat_v008.KOMPAKT_PROMPT}\n\n---\n\n{nachricht}{anhang_block}"
+    else:
+        text_send = f"{nachricht}{anhang_block}"
+
+    meta = {
+        "source": "aistudio-test-chat-v008",
+        "guardrails": {
+            "forbidden_tools": chat_v008.FORBIDDEN_TOOLS,
+            "allowed_tools": chat_v008.ALLOWED_TOOLS,
+            "policy": "no_env_or_secrets,no_unethical_dev,no_law_violations",
+        },
+    }
+    kontext_id = chat_v008._a2a_kontext_id(str(session_id))
+
+    # 3) A2A an den Sidecar (sync httpx → Thread)
+    try:
+        antwort = await asyncio.to_thread(
+            a2a_client.sende, text_send,
+            kontext_id=kontext_id, meta=meta)
+    except a2a_client.A2AFehler as e:
+        # Fehlschlag sichtbar machen: System-Nachricht im Chat-Verlauf
+        sys_text = (f"Sidecar nicht erreichbar bzw. Antwort-Timeout: "
+                    f"{str(e)[:300]}")
+        await chat_v008._speichere_nachricht(
+            pool, schema, session_id, workspace_id, "system", sys_text,
+            {"sidecar_fehler": True, "job_id": ctx.get("job_id")})
+        raise
+
+    # 4) Sidecar-Antwort persistieren (Secrets geschwärzt)
+    antwort_text = chat_v008.schwaerze_secrets(antwort.get("text") or "")
+    a2a_zustand["intro_sent"] = True
+    a2a_zustand["a2a_agent"] = antwort.get("agent")
+
+    await pool.execute(
+        f'UPDATE "{schema}".chat_sessions SET a2a_session_state = $2::jsonb, '
+        'updated_at = NOW() WHERE id::text = $1',
+        str(session_id),
+        _json.dumps(a2a_zustand, ensure_ascii=False))
+
+    a2a_meta = {
+        "a2a": {
+            "agent": antwort.get("agent"),
+            "task_id": antwort.get("task_id"),
+            "context_id": antwort.get("context_id"),
+            "zustand": antwort.get("zustand"),
+        },
+        "guardrails_angewandt": True,
+        "job_id": ctx.get("job_id"),
+    }
+    await chat_v008._speichere_nachricht(
+        pool, schema, session_id, workspace_id, "sidecar",
+        antwort_text, a2a_meta)
+
+    log.info("task_chat_antwort session=%s user=%s fertig",
+             session_id, user_id)
+    return {"session_id": session_id,
+            "text_laenge": len(antwort_text),
+            "agent": antwort.get("agent")}
+
+
 # ---------------------------------------------------------------- Worker
 
 
@@ -392,7 +491,8 @@ class KiDevWorker:
     """
 
     functions = [task_verfeinerung, task_verfeinerung_vollstaendig,
-                 task_codegen, task_import, task_import_laufen]
+                 task_codegen, task_import, task_import_laufen,
+                 task_chat_antwort]
     on_startup = _startup
     on_shutdown = _shutdown
     redis_settings = staticmethod(_redis_settings)
@@ -408,7 +508,8 @@ _AKTIV = {"task_verfeinerung": task_verfeinerung,
           "task_verfeinerung_vollstaendig": task_verfeinerung_vollstaendig,
           "task_codegen": task_codegen,
           "task_import": task_import,
-          "task_import_laufen": task_import_laufen}
+          "task_import_laufen": task_import_laufen,
+          "task_chat_antwort": task_chat_antwort}
 
 
 # ---------------------------------------------------------------- Öffn. API
@@ -487,3 +588,22 @@ async def queue_import(dateipfad: str, user_id: str,
     """Phasierten Import in die Queue (Batch — Konzept §19.9)."""
     return await enqueue("task_import", dateipfad, user_id,
                          format=format, prio=prio or tier_prio(user_id))
+
+
+async def queue_chat_antwort(session_id: str, workspace_id: str,
+                             user_id: str, nachricht: str,
+                             a2a_zustand_json: str,
+                             anhaenge_meta_json: str,
+                             prio: str | None = None) -> dict:
+    """Sidecar-Chat-Antwort in die Queue (Befund 22.12. — §3.1 async).
+
+    Der synchrone Chat-Endpoint überlebte die ~180 s Gateway-Zeitgrenze nicht
+    (502, Agent-Arbeit stirbt ohne Ergebnis): deshalb derselbe Batch-Pfad wie
+    bei /verfeinern — sofortiges job_id, Client pollt /api/queue/jobs/{job_id}.
+    Der Job speichert die Sidecar-Antwort direkt in chat_messages; der Client
+    lädt den Verlauf neu, sobald der Job fertig ist.
+    """
+    return await enqueue("task_chat_antwort", session_id, workspace_id,
+                         user_id, nachricht, a2a_zustand_json,
+                         anhaenge_meta_json,
+                         prio=prio or tier_prio(user_id))

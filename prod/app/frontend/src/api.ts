@@ -3381,6 +3381,9 @@ export interface ChatNachrichtAntwort {
   system_message?: ChatNachrichtV008 | null
   policy_violation?: string
   sidecar_fehler?: boolean
+  queued?: boolean
+  job_id?: string
+  job?: { queued: boolean; job_id: string | null; prioritaet: string }
 }
 
 /** Antwort von GET /api/chat/health. */

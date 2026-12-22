@@ -34,7 +34,7 @@ from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from .. import a2a_client, config, database
+from .. import a2a_client, config, database, queue
 from ..auth_middleware import get_current_user
 
 logger = logging.getLogger(__name__)
@@ -473,9 +473,13 @@ async def sende_nachricht(session_id: str, anfrage: NachrichtAnfrage,
                           current_user: dict = Depends(get_current_user)):
     """Nachricht speichern → Sidecar via A2A fragen → Antwort speichern.
 
-    Kein direkter LLM-Fallback (Konzept §3.1: Chat läuft ausschließlich über
-    A2A) — bei Sidecar-Ausfall wird eine transparente system-Nachricht
-    abgelegt und 502 gemeldet, damit der Nutzer es sieht.
+    Konzept §3.1: Chat läuft ausschließlich über A2A. Bei aktivierter Queue
+    (§19.9, Befund 22.12.) wird der A2A-Call als arq-Job ausgelagert: der
+    Endpoint gibt sofort {queued: true, job_id} zurück, der Client pollt
+    /api/queue/jobs/{job_id}. Der Job speichert die Sidecar-Antwort direkt
+    in chat_messages — bei Fertig-Signal lädt der Client den Verlauf neu.
+    Ohne Queue (Gradual Migration) läuft der synchrone Direktpfad wie bisher.
+    Bei Sidecar-Ausfall wird eine transparente system-Nachricht abgelegt.
     """
     text = (anfrage.text or "").strip()
     if not text:
@@ -502,11 +506,34 @@ async def sende_nachricht(session_id: str, anfrage: NachrichtAnfrage,
                 "system_message": _message_dict(sys_msg),
                 "policy_violation": verstoß}
 
-    # 2) A2A an den Sidecar (blocking)
+    # 2) A2A an den Sidecar — async via Queue (Befund 22.12.) oder sync Direktpfad
     a2a_zustand = _als_dict(session["a2a_session_state"])
     # Upload-Kontext (§1.5 chat_attachments): storage_uri + sha256 je Anhang
     # in die A2A-Nachricht einbetten — der Sidecar kennt sonst die Datei nicht.
     anhaenge = await _anhaenge_fuer_session(pool, schema, session_id)
+
+    # --- Async-Pfad (Queue aktiv): Job enqueued, Client pollt ---
+    # Der sync A2A-Call überlebte die ~180 s Gateway-Zeitgrenze nicht (502,
+    # Agent-Arbeit stirbt ohne Ergebnis). Mit Queue gibt der Endpoint sofort
+    # {queued: true, job_id} zurück; der Job speichert die Sidecar-Antwort
+    # direkt in chat_messages — der Client lädt den Verlauf neu bei Polling-
+    # Fertig-Signal. Kurzläufer profitieren ebenfalls: der erste Poll findet
+    # sie bereits 'fertig' vor.
+    if queue.QUEUE_ENABLED:
+        anhaenge_meta = [dict(a) for a in anhaenge]
+        job = await queue.queue_chat_antwort(
+            str(session_id), anfrage.workspace_id,
+            str(current_user.get("id")), text,
+            json.dumps(a2a_zustand, ensure_ascii=False),
+            json.dumps(anhaenge_meta, ensure_ascii=False),
+            prio=queue.tier_prio(current_user))
+        return {"user_message": _message_dict(user_msg),
+                "sidecar_message": None,
+                "queued": True,
+                "job_id": job.get("job_id"),
+                "job": job}
+
+    # --- Sync-Pfad (Gradual Migration: ohne Redis Direktpfad wie bisher) ---
     try:
         antwort_text, a2a_meta = await _sende_an_sidecar(
             session, text + _anhaenge_kontext_block(anhaenge), a2a_zustand)

@@ -3101,11 +3101,6 @@ export const api = {
   /** Sidecar-Erreichbarkeit (Kopf-Badge). */
   chatHealth: () => req<ChatHealth>('/api/chat/health'),
 
-  /** Queue-Job-Status abfragen (Befund 22.12. — async Chat-Polling). */
-  queueJobStatus: (jobId: string) =>
-    req<{ job_id: string; status: string; fehler?: string; ergebnis?: string }>(
-      `/api/queue/jobs/${encodeURIComponent(jobId)}`),
-
   /** Datei in die Session hochladen (kein Content-Type-Header bei FormData!). */
   chatUpload: async (sessionId: string, workspaceId: string, file: File) => {
     const form = new FormData()
