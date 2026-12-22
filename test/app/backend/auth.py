@@ -415,7 +415,7 @@ class AuthFehler(Exception):
 
 
 # Free-Kontingent (Credits) fuer neue Self-Registration-Workspaces (= 20 EUR).
-FREE_CREDITS = 200
+FREE_CREDITS = 20  # v010 §06: Free-Tier = 20 € monatlich (war 200 in Alt-Version)
 
 
 async def _free_kontingent_freischalten(user_id: str) -> None:
@@ -536,13 +536,16 @@ async def register(name: str, email: str, password: str,
                 # E-Mail-Verifizierung. Unverifizierte Accounts starten mit 0
                 # Credits; verify_email/update_user_felder(verified=True)
                 # schalten das Free-Kontingent frei (free_credits_pending).
+                # v010 §06: Self-Registration startet als Free-Tier (20 € monatlich).
+                # Vorher: tier="starter" mit 200 Credits — das Kontingent war
+                # viel zu hoch und der Tier falsch.
                 ws = await _db.workspace_erstellen(
                     name="Mein Workspace",
                     owner_user_id=user["id"],
-                    tier="starter",
-                    tier_status="trial",
-                    credits_total=(FREE_CREDITS if user.get("verified")
-                                   else 0),
+                    tier="free",
+                    tier_status="active",
+                    credits_monthly_remaining=(FREE_CREDITS if user.get("verified")
+                                               else 0),
                     settings=(None if user.get("verified")
                               else {"free_credits_pending": FREE_CREDITS}),
                 )
@@ -1268,9 +1271,9 @@ async def _erstelle_workspace_fuer_user(user_id: str) -> dict | None:
         ws = await _db.workspace_erstellen(
             name="Mein Workspace",
             owner_user_id=user_id,
-            tier="starter",
-            tier_status="trial",
-            credits_total=200,
+            tier="free",
+            tier_status="active",
+            credits_monthly_remaining=20,  # v010 §06: Free-Tier
         )
         return ws
     except Exception as e:  # noqa: BLE001 — best-effort

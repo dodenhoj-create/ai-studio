@@ -15,6 +15,7 @@ Besonderheiten von glm-5.2:
 import json
 import logging
 import re
+import contextvars
 
 import httpx
 
@@ -27,7 +28,45 @@ from .config import (LLM_BASE_URL, LLM_MAX_TOKENS_CHAT, LLM_MAX_TOKENS_GEN,
 logger = logging.getLogger(__name__)
 
 
+# v010 §06: Metering-Context für den aktuellen Request/Job.
+# Wird am Entry-Point (API-Endpoint, Queue-Task) gesetzt; alle LLM-Calls
+# innerhalb dieses Kontexts werden automatisch gemetered (user_id,
+# workspace_id, quelle, referenz). Vermeidet, jede Generator-Funktion
+# um user_id/workspace_id-Params erweitern zu müssen.
+_metering_ctx: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
+    "llm_metering", default=None)
+
+
+def set_metering_context(user_id: str | None = None,
+                         workspace_id: str | None = None,
+                         quelle: str = "chat",
+                         referenz: str | None = None) -> None:
+    """Metering-Kontext für den aktuellen Request/Job setzen (v010 §06).
+
+    Setzt user_id, workspace_id, quelle und referenz als ContextVar —
+    alle nachfolgenden llm.chat()/chat_json()-Calls in diesem Kontext
+    werden automatisch mit Metering versehen.
+    """
+    _metering_ctx.set({"user_id": user_id, "workspace_id": workspace_id,
+                       "quelle": quelle, "referenz": referenz})
+
+
+def clear_metering_context() -> None:
+    """Metering-Kontext zurücksetzen (am Ende eines Request/Job)."""
+    _metering_ctx.set(None)
+
+
+def get_metering_context() -> dict | None:
+    """Aktuellen Metering-Kontext lesen."""
+    return _metering_ctx.get()
+
+
 class LLMFehler(Exception):
+    pass
+
+
+class PaymentRequiredError(LLMFehler):
+    """HTTP 402 — Workspace-Credit-Kontingent aufgebraucht (v010 §06 Hard Cap)."""
     pass
 
 
@@ -41,15 +80,40 @@ def _key() -> str:
 
 def chat(nachrichten: list[dict], max_tokens: int | None = None,
          temperatur: float = 0.4, max_versuche: int = 3,
-         model: str | None = None) -> str:
+         model: str | None = None,
+         user_id: str | None = None,
+         workspace_id: str | None = None,
+         quelle: str = "chat",
+         referenz: str | None = None) -> str:
     """Chat-Completion ausführen und den Content-String zurückgeben.
 
     `model` überschreibt das Default-Modell (LLM_MODEL) — so bekommt jeder
     Aufrufer sein Modell (Modell-Routing je Aufgabe, siehe config.py).
 
+    v010 §06 Metering: Wenn `workspace_id` gegeben, wird vor dem Call das
+    Budget geprüft (402 bei erschöpftem Free-Tier-Kontingent) und nach dem
+    erfolgreichen Call Token-Verbrauch + Credit-Abbuchung protokolliert.
+
     Retry bei leerem Content (Reasoning-Modelle verbrauchen manchmal alle Tokens
     für internes Denken). Prüft auch reasoning_content als Fallback.
     """
+    # v010 §06: Metering-Context als Fallback (wird von API-Endpoints /
+    # Queue-Tasks gesetzt). Explicit params haben Vorrang.
+    ctx = get_metering_context() or {}
+    eff_user_id = user_id or ctx.get("user_id")
+    eff_workspace_id = workspace_id or ctx.get("workspace_id")
+    eff_quelle = quelle if quelle != "chat" else ctx.get("quelle", "chat")
+    eff_referenz = referenz or ctx.get("referenz")
+
+    # v010 §06: Budget-Check vor LLM-Call (Hard Cap für Free-Tier)
+    if eff_workspace_id:
+        from . import token_tracker
+        if not token_tracker.check_budget(eff_workspace_id, eff_user_id):
+            raise PaymentRequiredError(
+                "KI-Kontingent aufgebraucht — bitte auf Starter (49 €/Monat) "
+                "upgraden oder den monatlichen Reset abwarten. Lesen bleibt "
+                "kostenfrei möglich.")
+
     modell = model or LLM_MODEL
     body = {
         "model": modell,
@@ -57,7 +121,8 @@ def chat(nachrichten: list[dict], max_tokens: int | None = None,
         "temperature": temperatur,
         "max_tokens": max_tokens or LLM_MAX_TOKENS_CHAT,
     }
-    logger.info("LLM-Call: model=%s max_tokens=%s", modell, body["max_tokens"])
+    logger.info("LLM-Call: model=%s max_tokens=%s ws=%s", modell, body["max_tokens"],
+                eff_workspace_id[:8] if eff_workspace_id else "-")
     letzter_fehler = None
     for versuch in range(1, max_versuche + 1):
         try:
@@ -92,6 +157,18 @@ def chat(nachrichten: list[dict], max_tokens: int | None = None,
             letzter_fehler = LLMFehler(f"Unerwartete LLM-Antwort: {e}")
             continue
         if inhalt.strip():
+            # v010 §06: Token-Verbrauch tracken + Credits abbuchen
+            usage = data.get("usage") or {}
+            if usage and (eff_user_id or eff_workspace_id):
+                try:
+                    from . import token_tracker
+                    token_tracker.track_usage(
+                        eff_user_id or "unknown", usage,
+                        data.get("model") or modell,
+                        workspace_id=eff_workspace_id,
+                        quelle=eff_quelle, referenz=eff_referenz)
+                except Exception as e:  # noqa: BLE001 — Metering-Fehler blockiert nicht
+                    logger.warning("Metering fehlgeschlagen (non-blocking): %s", e)
             return inhalt
         letzter_fehler = LLMFehler(
             f"LLM lieferte leeren Content (Versuch {versuch}/{max_versuche}, "
@@ -264,12 +341,19 @@ def chat_with_fallback(nachrichten: list[dict], max_tokens: int | None = None,
 
 
 def chat_json(nachrichten: list[dict], max_tokens: int | None = None,
-              model: str | None = None) -> dict:
+              model: str | None = None,
+              user_id: str | None = None,
+              workspace_id: str | None = None,
+              quelle: str = "chat",
+              referenz: str | None = None) -> dict:
     """Chat-Completion mit erzwungenem JSON-Ergebnis.
 
     Entfernt ggf. Markdown-Fences und findet das erste gültige JSON-Objekt.
+    v010 §06: Metering-Params werden an chat() durchgereicht.
     """
-    roh = chat(nachrichten, max_tokens=max_tokens, model=model)
+    roh = chat(nachrichten, max_tokens=max_tokens, model=model,
+               user_id=user_id, workspace_id=workspace_id,
+               quelle=quelle, referenz=referenz)
     return extrahiere_json(roh)
 
 

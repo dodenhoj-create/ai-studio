@@ -1620,11 +1620,10 @@ async def get_workspace_usage(
     tage: int = Query(default=14, ge=1, le=90),
     aktueller: dict = Depends(auth_middleware.get_current_user),
 ):
-    """Token-Usage pro Tag für das Billing-Chart (Task 3.2).
+    """Token-Usage pro Tag für das Billing-Chart (v010 §06).
 
-    Summiert die Daily-Buckets aller Workspace-Mitglieder (Credits sind
-    workspace-global). Ehrliche 0-Serie für Tage vor dem Deploy (kein
-    retroaktives Tracking) — das UI blendet leere Serien optisch ab.
+    Liest aus dem workspace_credit_ledger (echte Daten, keine JSON-Datei mehr).
+    Ehrliche 0-Serie für Tage vor dem Deploy.
     """
     try:
         uuid.UUID(workspace_id)
@@ -1639,28 +1638,61 @@ async def get_workspace_usage(
         for m in (aktueller.get("workspaces") or []))
     if not (ist_admin or ist_member):
         raise HTTPException(403, "Nur Workspace-Mitglieder sehen Usage")
-    from . import database as _db
-    members = await _db.workspace_members_auflisten(workspace_id)
-    serie: dict[str, dict] = {}
-    for member in members:
-        uid = str(member.get("user_id") or "")
-        if not uid:
-            continue
-        for punkt in token_tracker.get_usage_daily(uid, tage):
-            tag = punkt["tag"]
-            agg = serie.setdefault(tag, {"tag": tag, "total_tokens": 0, "calls": 0})
-            agg["total_tokens"] += punkt["total_tokens"]
-            agg["calls"] += punkt["calls"]
-    liste = [serie[k] for k in sorted(serie)] if serie else []
-    if not liste:
-        # Geschlossene Serie ausfüllen (0-Werte), sonst rendert das Chart
-        # eine leere Fläche statt einer Achse.
-        from datetime import datetime, timedelta, timezone
-        start = (datetime.now(timezone.utc).date()
-                 - timedelta(days=tage - 1))
-        liste = [{"tag": (start + timedelta(days=i)).strftime("%Y-%m-%d"),
-                  "total_tokens": 0, "calls": 0} for i in range(tage)]
-    return {"workspace_id": workspace_id, "tage": tage, "tage_series": liste}
+    from . import token_tracker
+    try:
+        serie = await token_tracker._pg_workspace_ledger_daily(workspace_id, tage)
+    except Exception as e:
+        logger.warning("Ledger-Daily-Query fehlgeschlagen: %s", e)
+        serie = []
+    return {"workspace_id": workspace_id, "tage": tage, "tage_series": serie}
+
+
+@app.get("/api/auth/workspaces/{workspace_id}/credits")
+async def get_workspace_credits(
+    workspace_id: str,
+    aktueller: dict = Depends(auth_middleware.get_current_user),
+):
+    """v010 §06: Credit-Kontingent-Status für UI (Kontingent-Balken).
+
+    Returns: {tier, monthly_remaining, topup_remaining, monthly_total,
+              verbraucht_eur, verbraucht_tokens, anzahl_buchungen,
+              reset_date, total_remaining}
+    """
+    try:
+        uuid.UUID(workspace_id)
+    except (ValueError, AttributeError) as e:
+        raise HTTPException(400, f"Ungültige workspace_id: {e}")
+    if not auth._pg_aktiv():
+        raise HTTPException(501, "Credits erfordern PostgreSQL")
+    ist_member = any(
+        str(m.get("workspace_id") or "") == workspace_id
+        for m in (aktueller.get("workspaces") or []))
+    if not (ist_member or _ist_workspace_admin(aktueller, workspace_id)):
+        raise HTTPException(403, "Nur Workspace-Mitglieder sehen Credits")
+    from . import token_tracker
+    state = await token_tracker._pg_workspace_credit_state(workspace_id)
+    if state is None:
+        raise HTTPException(404, "Workspace nicht gefunden")
+    return state
+
+
+@app.get("/api/admin/usage")
+async def get_admin_usage_summary(
+    aktueller: dict = Depends(auth_middleware.get_current_user),
+):
+    """v010 §06 Punkt 6: Admin-Ansicht — kumulierter Verbrauch je Workspace.
+
+    Nur Platform-Admins (users.rolle='admin' oder is_platform_admin=true).
+    """
+    if aktueller.get("rolle") != "admin":
+        raise HTTPException(403, "Nur Platform-Admins sehen die Betriebs-Kostensicht")
+    from . import token_tracker
+    try:
+        summary = await token_tracker._pg_admin_usage_summary()
+    except Exception as e:
+        logger.warning("Admin-Usage-Query fehlgeschlagen: %s", e)
+        raise HTTPException(500, f"Query fehlgeschlagen: {e}")
+    return {"workspaces": summary}
 
 
 # ------------------------------------------------ MT Phase 4: Lifecycle / Cron
@@ -2217,12 +2249,21 @@ async def post_verfeinern(
                                              prio=queue.tier_prio(
                                                  current_user))
         return {"queued": True, "job": job}
+    # v010 §06: Sync-Pfad — Metering-Context + 402-Handling
     try:
+        obj = storage.lade_objekt(oid)
+        llm.set_metering_context(user_id=current_user["id"],
+                                 workspace_id=obj.get("workspace_id"),
+                                 quelle="verfeinerung", referenz=oid)
         return generator.verfeinere_objekt(oid, wunsch)
+    except llm.PaymentRequiredError as e:
+        raise HTTPException(402, str(e))
     except storage.ObjektNichtGefunden:
         raise HTTPException(404, f"Objekt nicht gefunden: {oid}")
     except llm.LLMFehler as e:
         raise HTTPException(502, str(e))
+    finally:
+        llm.clear_metering_context()
 
 
 @app.post("/api/objekte/{oid}/verfeinern_vollstaendig")
@@ -2263,12 +2304,21 @@ async def post_verfeinern_vollstaendig(oid: str, current_user: dict = Depends(au
         job = await queue.queue_verfeinerung_vollstaendig(
             oid, current_user["id"], prio=queue.tier_prio(current_user))
         return {"queued": True, "job": job}
+    # v010 §06: Sync-Pfad — Metering-Context + 402-Handling
     try:
+        obj = storage.lade_objekt(oid)
+        llm.set_metering_context(user_id=current_user["id"],
+                                 workspace_id=obj.get("workspace_id"),
+                                 quelle="verfeinerung_voll", referenz=oid)
         return generator.verfeinern_vollstaendig(oid)
+    except llm.PaymentRequiredError as e:
+        raise HTTPException(402, str(e))
     except storage.ObjektNichtGefunden:
         raise HTTPException(404, f"Objekt nicht gefunden: {oid}")
     except llm.LLMFehler as e:
         raise HTTPException(502, str(e))
+    finally:
+        llm.clear_metering_context()
 
 
 @app.post("/api/objekte/{oid}/abstrahieren")
@@ -3305,10 +3355,21 @@ async def post_generieren(
         job = await queue.queue_codegen(oid, current_user["id"],
                                         prio=queue.tier_prio(current_user))
         return {"queued": True, "job": job}
-    if obj["type"] == "entscheidungstabelle":
-        ergebnis = generator.generiere_code_aus_tabelle(oid)
-    else:
-        ergebnis = generator.generiere_code_allgemein(oid)
+    # v010 §06: Sync-Pfad — Metering-Context + 402-Handling
+    try:
+        llm.set_metering_context(user_id=current_user["id"],
+                                 workspace_id=obj.get("workspace_id"),
+                                 quelle="codegen", referenz=oid)
+        if obj["type"] == "entscheidungstabelle":
+            ergebnis = generator.generiere_code_aus_tabelle(oid)
+        else:
+            ergebnis = generator.generiere_code_allgemein(oid)
+    except llm.PaymentRequiredError as e:
+        raise HTTPException(402, str(e))
+    except llm.LLMFehler as e:
+        raise HTTPException(502, str(e))
+    finally:
+        llm.clear_metering_context()
     try:
         storage.update_objekt(oid, {"status": "generiert"}, user="ki",
                               snapshot_action="codegen")
@@ -4770,6 +4831,11 @@ def post_more_assistant(anfrage: _EAAssistantAnfrage,
     teile.append(f"Frage: {query}")
     user_msg = "\n\n".join(teile)
     try:
+        # v010 §06: Metering-Context für direkte LLM-Calls
+        llm.set_metering_context(
+            user_id=aktueller.get("id"),
+            workspace_id=anfrage.workspace_id,
+            quelle="assistant")
         antwort = llm.chat(
             [
                 {"role": "system", "content": system_msg},
@@ -4778,8 +4844,12 @@ def post_more_assistant(anfrage: _EAAssistantAnfrage,
             model=config.LLM_MODEL_CHAT,
             temperatur=0.3,
         )
+    except llm.PaymentRequiredError as e:
+        raise HTTPException(402, str(e))
     except llm.LLMFehler as e:
         raise HTTPException(502, f"LLM nicht erreichbar: {e}")
+    finally:
+        llm.clear_metering_context()
     return {"antwort": antwort, "quelle": "ollama-cloud (glm-5.3-flash)",
             "graph_boden_verwendet": bool(graph_boden)}
 

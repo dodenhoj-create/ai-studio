@@ -274,6 +274,7 @@ def konsolidiere_objekte(wurzel_id: str, *, max_versuche: int = MAX_VERSUCHE,
             storage.ObjektNichtGefunden bei unbekannter Wurzel.
     """
     from . import a2a_client
+    from . import llm as _llm
 
     wurzel = storage.lade_objekt(wurzel_id)
     gruppe = sammle_fragmente(wurzel_id)
@@ -283,6 +284,22 @@ def konsolidiere_objekte(wurzel_id: str, *, max_versuche: int = MAX_VERSUCHE,
             "Keine Analyse-Fragmente unter der Wurzel: " + wurzel_id)
     log.info("[konsolidierung] %s: %d Fragmente in %d Typen",
              wurzel_id, anzahl, len(gruppe))
+
+    # v010 §06: Metering-Context (workspace aus der Wurzel auflösen)
+    _llm.set_metering_context(
+        user_id=user, workspace_id=wurzel.get("workspace_id"),
+        quelle="konsolidierung", referenz=wurzel_id)
+    try:
+        return _konsolidiere_body(wurzel_id, wurzel, gruppe,
+                                  max_versuche=max_versuche)
+    finally:
+        _llm.clear_metering_context()
+
+
+def _konsolidiere_body(wurzel_id: str, wurzel: dict, gruppe: dict, *,
+                       max_versuche: int) -> dict:
+    """Konsolidierungs-Loop (läuft im gesetzten Metering-Context)."""
+    from . import a2a_client
 
     prompt = baue_prompt(wurzel, gruppe)
     sidecar_moeglich = bool(a2a_client.aktiv())
