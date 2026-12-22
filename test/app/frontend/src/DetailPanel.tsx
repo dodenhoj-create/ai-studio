@@ -662,6 +662,33 @@ export default function DetailPanel({ objekt, aktualisiert, onAddChild, onTempla
     setBusy('vollstaendig-verfeinern')
     try {
       const r = await api.verfeinernVollstaendig(objekt.id)
+      if (istQueued(r)) {
+        // Queue-Modus (§19.9, Befund 22.12.): SYNCHRON überlebte der Lauf die
+        // ~100 s des Cloudflare-Tunnels nicht (HTTP 524 OHNE Ergebnis) — jetzt
+        // job pollen. Ein vollständiger Baum dauert MINUTEN: Cap 60 Min statt
+        // der 5-Minuten-Default. Teilbäume, die während des Laufs entstehen,
+        // landen mit aktualisiert() im Baum.
+        onToast?.('Vollständige Verfeinerung: Wird verarbeitet... (Warteschlange)', 'info')
+        let laufToast = false
+        const job = await api.queueWarten(r.job.job_id!, {
+          maxMs: 60 * 60 * 1000,
+          onStatus: st => {
+            if (st.status === 'laufend' && !laufToast) {
+              laufToast = true
+              onToast?.('Vollständige Verfeinerung laeuft... (kann mehrere Minuten dauern)', 'info')
+            }
+          },
+        })
+        if (job.status !== 'fertig') {
+          onToast?.(
+            `Vollständige Verfeinerung fehlgeschlagen: ${job.fehler ?? job.status}`,
+            'fehler')
+        } else {
+          onToast?.('Vollständige Hierarchie erstellt ✓', 'ok')
+        }
+        aktualisiert()
+        return
+      }
       if (!r.anzahl_erzeugt) {
         // Nichts zu tun: Blatt-Typ (code/attribut/test) oder bereits verfeinert.
         const grund = r.uebersprungen[0]?.grund

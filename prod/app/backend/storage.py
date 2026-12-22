@@ -316,8 +316,12 @@ def neues_objekt(type_: str, title: str, parent: str | None = None,
             p["children"].append(oid)
         _schreibe_json(OBJEKTE_DIR / parent / "objekt.json", p)
         _aktualisiere_index(p)
-    # §19.3: Projekt-Berechtigung anlegen (owner = eingeloggter User)
-    if type_ == "idee":
+    # §19.3: Projekt-Berechtigung anlegen (owner = eingeloggter User).
+    # t_f793e903: Jedes WURZEL-Objekt (parent=None, egal welcher Typ) bekommt
+    # eine projekt.json — nicht nur 'idee'. Freistehende code-Objekte blieben
+    # sonst 'Altbestand', bis der Lese-Pfad sie mit owner=null materialisierte
+    # (Deploy-403 trotz Creator, Objekt verschwand aus der eigenen Liste).
+    if type_ == "idee" or parent is None:
         projekt_anlegen(oid, owner_user_id=user)
     _schreibe_json(OBJEKTE_DIR / oid / "objekt.json", obj)
     _schreibe_renderung(obj)
@@ -879,6 +883,7 @@ _METADATA_SCHLUESSEL = frozenset({
     "stale", "stale_reason", "validated", "validation_error",
     "validation_output", "validated_at", "pfad", "sprache",
     "recommended", "begruendung", "blueprint_match", "loesung",
+    "verfeinern_voll_status",
     "blueprint_begruendung", "ausfuellen", "abstrahiert_von",
     "abstrahiert_von_alle", "abstraktion_ebene", "prozess_ebene",
     # §Frontend: Canvas-Position (§Freie Objekt-Positionierung) — ein Ziehen im

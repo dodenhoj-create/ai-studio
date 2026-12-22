@@ -28,11 +28,18 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import time
 
 log = logging.getLogger(__name__)
 
 REDIS_URL = os.environ.get("REDIS_URL", "").strip()
 QUEUE_ENABLED = bool(REDIS_URL)
+
+# arq job_timeout (Phase 3.3: 900s waren für 32MB-ACCDB-Imports nötig). Ein
+# §10.1a-vollstaendig-Lauf liegt bei großen Ideen deutlich darüber (Befund
+# 22.12.: 65-Objekt-Wochenplan >100 s am Tunnel allein), deshalb per ENV
+# hochsetzbar ohne zwei Stellen zu pflegen (main.py nutzt queue.JOB_TIMEOUT).
+JOB_TIMEOUT = int(os.environ.get("KI_QUEUE_JOB_TIMEOUT", "900"))
 
 # Prioritaet = getrennte Queues (arq 0.28: kein enqueue_priority-Parameter)
 _QUEUE_FREE = "q_free"
@@ -204,6 +211,80 @@ def _verfeinerung_body(ctx, objekt_id, user_id, modell=None, wunsch="") -> dict:
             "roh": ergebnis}
 
 
+async def task_verfeinerung_vollstaendig(ctx: dict, objekt_id: str,
+                                         user_id: str) -> dict:
+    """arq-Job: verfeinern_vollstaendig (Konzept §10.1a) — im Worker-Thread.
+
+    Befund 22.12.: SYNCHRON starb der Lauf am Cloudflare-Tunnel mit HTTP 524
+    (~100 s) ohne Ergebnis — keine Kinder sichtbar, keine Fehlermeldung. Der
+    Queue-Pfad gibt dem Client sofort job_id; dieser Body läuft im Worker
+    weiter, auch wenn der Client/die Verbindung längst weg ist.
+    """
+    return await asyncio.to_thread(
+        _verfeinerung_vollstaendig_body, ctx, objekt_id, user_id)
+
+
+def _setze_voll_status(objekt_id: str, status: str, ctx: dict | None = None,
+                       fehler: str | None = None,
+                       anzahl_erzeugt: int | None = None) -> None:
+    """§10.1a-Lauf-Status AM OBJEKT sichtbar machen (Befund 22.12., Punkt 2).
+
+    "Wenn der Job intern fehlschlägt, MUSS der Status am Objekt/Job sichtbar
+    sein" — der Job-Status liegt in arq (job 'fehlgeschlagen' + fehler), der
+    Objekt-Status überlebt auch einen Client, der die job_id verliert
+    (Neuladen, Polling-Abbruch). Der Schlüssel ist reines Job-Bookkeeping und
+    steht deshalb in storage._METADATA_SCHLUESSEL (kein Snapshot, keine
+    Stale-Propagation). Best-Effort: Ein Schreibfehler darf den Job nicht
+    kippen — der echte Ausnahmezustand wird im except-Zweig weitergereicht.
+    """
+    try:
+        from . import storage
+
+        obj = storage.lade_objekt(objekt_id)
+        data = obj.get("data") or {}
+        stempel: dict = {"status": status, "ts": int(time.time())}
+        if fehler is not None:
+            stempel["fehler"] = (str(fehler).strip()
+                                 or type(fehler).__name__)[:500]
+        if anzahl_erzeugt is not None:
+            stempel["anzahl_erzeugt"] = anzahl_erzeugt
+        if ctx and ctx.get("job_id"):
+            stempel["job_id"] = ctx.get("job_id")
+        data["verfeinern_voll_status"] = stempel
+        storage.update_objekt(objekt_id, {"data": data}, user="ki",
+                              propagieren=False)
+    except Exception:  # noqa: BLE001 — Status-Stempel darf nie eskalieren
+        log.warning("voll_status-Stempel für %s fehlgeschlagen", objekt_id,
+                    exc_info=True)
+
+
+def _verfeinerung_vollstaendig_body(ctx, objekt_id, user_id) -> dict:
+    """Sync-Body: ganze Hierarchie von oben bauen (Konzept §10.1a).
+
+    Fehlschlag-Pfad: Status am Objekt stempeln (fehler + job_id), dann die
+    Ausnahme weiterreichen — arq markiert den Job 'fehlgeschlagen' und
+    job_status() liefert beide Sichtbarkeiten aus.
+    """
+    from . import generator
+
+    try:
+        ergebnis = generator.verfeinern_vollstaendig(objekt_id)
+    except Exception as e:  # noqa: BLE001 — Status zuerst, dann propagieren
+        _setze_voll_status(objekt_id, "fehlgeschlagen", ctx=ctx, fehler=e)
+        raise
+    anzahl = ergebnis.get("anzahl_erzeugt", 0)
+    _setze_voll_status(objekt_id, "fertig", ctx=ctx, anzahl_erzeugt=anzahl)
+    log.info("task_verfeinerung_vollstaendig objekt=%s user=%s fertig: "
+             "%d Objekt(e)", objekt_id, user_id, anzahl)
+    return {"objekt": ergebnis.get("objekt", objekt_id),
+            "anzahl_erzeugt": anzahl,
+            "anzahl_objekte": ergebnis.get("anzahl_objekte", 0),
+            "max_tiefe": ergebnis.get("max_tiefe", 0),
+            "garantie": ergebnis.get("garantie", False),
+            "organisch_beendet": ergebnis.get("organisch_beendet", False),
+            "roh": ergebnis}
+
+
 async def task_codegen(ctx: dict, objekt_id: str, user_id: str,
                        modell: str | None = None) -> dict:
     """arq-Job: generiere_code_aus_tabelle bzw. generiere_code_allgemein."""
@@ -290,6 +371,105 @@ def _import_body(ctx, dateipfad, user_id, format_="auto") -> dict:
     return {"pfad": dateipfad, "wurzel_id": wurzel_id, "format": format_}
 
 
+# ---------------------------------------------------------------- Chat (§3.1 async)
+
+
+async def task_chat_antwort(ctx: dict, session_id: str, workspace_id: str,
+                            user_id: str, nachricht: str,
+                            a2a_zustand_json: str,
+                            anhaenge_meta_json: str) -> dict:
+    """arq-Job: Sidecar-Chat-Antwort asynchron ermitteln (Befund 22.12.).
+
+    Der synchrone Chat-Endpoint (POST /api/chat/sessions/{id}/message) überlebte
+    die ~180 s Gateway-Zeitgrenze nicht: HTTP 502, der Sidecar-Agent bricht mitten
+    in der Arbeit ab (Objekte anlegen, Code ausführen) — 0 Ergebnisse, der User
+    sieht nur einen Gateway-Fehler ohne Kontext.
+
+    Dieser Job kapselt den A2A-Call im Worker: der Endpoint gibt sofort
+    {queued: true, job_id} zurück, der Client pollt /api/queue/jobs/{job_id}.
+    Der Job läuft im selben Prozess (shared event loop + DB-Pool); nur der
+    sync-httpx-A2A-Call wird in asyncio.to_thread ausgelagert.
+    """
+    import json as _json
+
+    from . import a2a_client, database
+    from .routers import chat_v008
+
+    # 1) Schema für den Workspace lösen
+    schema = await database.workspace_schema_name(workspace_id)
+    if schema == database._SHARED_DATA_SCHEMA:
+        raise RuntimeError(f"Unbekannter Workspace: {workspace_id}")
+    await chat_v008._sichere_chat_tabellen(schema)
+    pool = await database.get_pool()
+    if pool is None:
+        raise RuntimeError("PostgreSQL-Pool nicht verfügbar")
+
+    a2a_zustand = _json.loads(a2a_zustand_json) if a2a_zustand_json else {}
+    anhaenge = _json.loads(anhaenge_meta_json) if anhaenge_meta_json else []
+
+    # 2) A2A-Nachricht aufbauen (KOMPAKT_PROMPT bei erster Nachricht)
+    anhang_block = chat_v008._anhaenge_kontext_block(anhaenge) if anhaenge else ""
+    if not a2a_zustand.get("intro_sent"):
+        text_send = f"{chat_v008.KOMPAKT_PROMPT}\n\n---\n\n{nachricht}{anhang_block}"
+    else:
+        text_send = f"{nachricht}{anhang_block}"
+
+    meta = {
+        "source": "aistudio-test-chat-v008",
+        "guardrails": {
+            "forbidden_tools": chat_v008.FORBIDDEN_TOOLS,
+            "allowed_tools": chat_v008.ALLOWED_TOOLS,
+            "policy": "no_env_or_secrets,no_unethical_dev,no_law_violations",
+        },
+    }
+    kontext_id = chat_v008._a2a_kontext_id(str(session_id))
+
+    # 3) A2A an den Sidecar (sync httpx → Thread)
+    try:
+        antwort = await asyncio.to_thread(
+            a2a_client.sende, text_send,
+            kontext_id=kontext_id, meta=meta)
+    except a2a_client.A2AFehler as e:
+        # Fehlschlag sichtbar machen: System-Nachricht im Chat-Verlauf
+        sys_text = (f"Sidecar nicht erreichbar bzw. Antwort-Timeout: "
+                    f"{str(e)[:300]}")
+        await chat_v008._speichere_nachricht(
+            pool, schema, session_id, workspace_id, "system", sys_text,
+            {"sidecar_fehler": True, "job_id": ctx.get("job_id")})
+        raise
+
+    # 4) Sidecar-Antwort persistieren (Secrets geschwärzt)
+    antwort_text = chat_v008.schwaerze_secrets(antwort.get("text") or "")
+    a2a_zustand["intro_sent"] = True
+    a2a_zustand["a2a_agent"] = antwort.get("agent")
+
+    await pool.execute(
+        f'UPDATE "{schema}".chat_sessions SET a2a_session_state = $2::jsonb, '
+        'updated_at = NOW() WHERE id::text = $1',
+        str(session_id),
+        _json.dumps(a2a_zustand, ensure_ascii=False))
+
+    a2a_meta = {
+        "a2a": {
+            "agent": antwort.get("agent"),
+            "task_id": antwort.get("task_id"),
+            "context_id": antwort.get("context_id"),
+            "zustand": antwort.get("zustand"),
+        },
+        "guardrails_angewandt": True,
+        "job_id": ctx.get("job_id"),
+    }
+    await chat_v008._speichere_nachricht(
+        pool, schema, session_id, workspace_id, "sidecar",
+        antwort_text, a2a_meta)
+
+    log.info("task_chat_antwort session=%s user=%s fertig",
+             session_id, user_id)
+    return {"session_id": session_id,
+            "text_laenge": len(antwort_text),
+            "agent": antwort.get("agent")}
+
+
 # ---------------------------------------------------------------- Worker
 
 
@@ -310,8 +490,9 @@ class KiDevWorker:
     in Threads mit eigenem Loop laufen (s.o.).
     """
 
-    functions = [task_verfeinerung, task_codegen, task_import,
-                   task_import_laufen]
+    functions = [task_verfeinerung, task_verfeinerung_vollstaendig,
+                 task_codegen, task_import, task_import_laufen,
+                 task_chat_antwort]
     on_startup = _startup
     on_shutdown = _shutdown
     redis_settings = staticmethod(_redis_settings)
@@ -324,9 +505,11 @@ class KiDevWorker:
 
 
 _AKTIV = {"task_verfeinerung": task_verfeinerung,
+          "task_verfeinerung_vollstaendig": task_verfeinerung_vollstaendig,
           "task_codegen": task_codegen,
           "task_import": task_import,
-          "task_import_laufen": task_import_laufen}
+          "task_import_laufen": task_import_laufen,
+          "task_chat_antwort": task_chat_antwort}
 
 
 # ---------------------------------------------------------------- Öffn. API
@@ -353,6 +536,19 @@ async def queue_codegen(objekt_id: str, user_id: str,
     """Code-Generierung in die Queue (Batch — Konzept §19.9)."""
     return await enqueue("task_codegen", objekt_id, user_id,
                          modell=modell, prio=prio or tier_prio(user_id))
+
+
+async def queue_verfeinerung_vollstaendig(objekt_id: str, user_id: str,
+                                          prio: str | None = None) -> dict:
+    """Vollständige Verfeinerung in die Queue (§10.1a — Befund 22.12.).
+
+    Der synchrone Lauf überlebte die ~100 s des Cloudflare-Tunnels nicht
+    (HTTP 524, Job ohne Ergebnis): deshalb derselbe Batch-Pfad wie bei
+    /verfeinern — sofortiges job_id, Client pollt /api/queue/jobs/{job_id}
+    bzw. den Objekt-Status (data.verfeinern_voll_status).
+    """
+    return await enqueue("task_verfeinerung_vollstaendig", objekt_id, user_id,
+                         prio=prio or tier_prio(user_id))
 
 
 # ---------------------------------------------------------------- Tier (§19.9)
@@ -392,3 +588,22 @@ async def queue_import(dateipfad: str, user_id: str,
     """Phasierten Import in die Queue (Batch — Konzept §19.9)."""
     return await enqueue("task_import", dateipfad, user_id,
                          format=format, prio=prio or tier_prio(user_id))
+
+
+async def queue_chat_antwort(session_id: str, workspace_id: str,
+                             user_id: str, nachricht: str,
+                             a2a_zustand_json: str,
+                             anhaenge_meta_json: str,
+                             prio: str | None = None) -> dict:
+    """Sidecar-Chat-Antwort in die Queue (Befund 22.12. — §3.1 async).
+
+    Der synchrone Chat-Endpoint überlebte die ~180 s Gateway-Zeitgrenze nicht
+    (502, Agent-Arbeit stirbt ohne Ergebnis): deshalb derselbe Batch-Pfad wie
+    bei /verfeinern — sofortiges job_id, Client pollt /api/queue/jobs/{job_id}.
+    Der Job speichert die Sidecar-Antwort direkt in chat_messages; der Client
+    lädt den Verlauf neu, sobald der Job fertig ist.
+    """
+    return await enqueue("task_chat_antwort", session_id, workspace_id,
+                         user_id, nachricht, a2a_zustand_json,
+                         anhaenge_meta_json,
+                         prio=prio or tier_prio(user_id))

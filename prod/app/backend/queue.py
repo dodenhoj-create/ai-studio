@@ -28,11 +28,18 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import time
 
 log = logging.getLogger(__name__)
 
 REDIS_URL = os.environ.get("REDIS_URL", "").strip()
 QUEUE_ENABLED = bool(REDIS_URL)
+
+# arq job_timeout (Phase 3.3: 900s waren für 32MB-ACCDB-Imports nötig). Ein
+# §10.1a-vollstaendig-Lauf liegt bei großen Ideen deutlich darüber (Befund
+# 22.12.: 65-Objekt-Wochenplan >100 s am Tunnel allein), deshalb per ENV
+# hochsetzbar ohne zwei Stellen zu pflegen (main.py nutzt queue.JOB_TIMEOUT).
+JOB_TIMEOUT = int(os.environ.get("KI_QUEUE_JOB_TIMEOUT", "900"))
 
 # Prioritaet = getrennte Queues (arq 0.28: kein enqueue_priority-Parameter)
 _QUEUE_FREE = "q_free"
@@ -204,6 +211,80 @@ def _verfeinerung_body(ctx, objekt_id, user_id, modell=None, wunsch="") -> dict:
             "roh": ergebnis}
 
 
+async def task_verfeinerung_vollstaendig(ctx: dict, objekt_id: str,
+                                         user_id: str) -> dict:
+    """arq-Job: verfeinern_vollstaendig (Konzept §10.1a) — im Worker-Thread.
+
+    Befund 22.12.: SYNCHRON starb der Lauf am Cloudflare-Tunnel mit HTTP 524
+    (~100 s) ohne Ergebnis — keine Kinder sichtbar, keine Fehlermeldung. Der
+    Queue-Pfad gibt dem Client sofort job_id; dieser Body läuft im Worker
+    weiter, auch wenn der Client/die Verbindung längst weg ist.
+    """
+    return await asyncio.to_thread(
+        _verfeinerung_vollstaendig_body, ctx, objekt_id, user_id)
+
+
+def _setze_voll_status(objekt_id: str, status: str, ctx: dict | None = None,
+                       fehler: str | None = None,
+                       anzahl_erzeugt: int | None = None) -> None:
+    """§10.1a-Lauf-Status AM OBJEKT sichtbar machen (Befund 22.12., Punkt 2).
+
+    "Wenn der Job intern fehlschlägt, MUSS der Status am Objekt/Job sichtbar
+    sein" — der Job-Status liegt in arq (job 'fehlgeschlagen' + fehler), der
+    Objekt-Status überlebt auch einen Client, der die job_id verliert
+    (Neuladen, Polling-Abbruch). Der Schlüssel ist reines Job-Bookkeeping und
+    steht deshalb in storage._METADATA_SCHLUESSEL (kein Snapshot, keine
+    Stale-Propagation). Best-Effort: Ein Schreibfehler darf den Job nicht
+    kippen — der echte Ausnahmezustand wird im except-Zweig weitergereicht.
+    """
+    try:
+        from . import storage
+
+        obj = storage.lade_objekt(objekt_id)
+        data = obj.get("data") or {}
+        stempel: dict = {"status": status, "ts": int(time.time())}
+        if fehler is not None:
+            stempel["fehler"] = (str(fehler).strip()
+                                 or type(fehler).__name__)[:500]
+        if anzahl_erzeugt is not None:
+            stempel["anzahl_erzeugt"] = anzahl_erzeugt
+        if ctx and ctx.get("job_id"):
+            stempel["job_id"] = ctx.get("job_id")
+        data["verfeinern_voll_status"] = stempel
+        storage.update_objekt(objekt_id, {"data": data}, user="ki",
+                              propagieren=False)
+    except Exception:  # noqa: BLE001 — Status-Stempel darf nie eskalieren
+        log.warning("voll_status-Stempel für %s fehlgeschlagen", objekt_id,
+                    exc_info=True)
+
+
+def _verfeinerung_vollstaendig_body(ctx, objekt_id, user_id) -> dict:
+    """Sync-Body: ganze Hierarchie von oben bauen (Konzept §10.1a).
+
+    Fehlschlag-Pfad: Status am Objekt stempeln (fehler + job_id), dann die
+    Ausnahme weiterreichen — arq markiert den Job 'fehlgeschlagen' und
+    job_status() liefert beide Sichtbarkeiten aus.
+    """
+    from . import generator
+
+    try:
+        ergebnis = generator.verfeinern_vollstaendig(objekt_id)
+    except Exception as e:  # noqa: BLE001 — Status zuerst, dann propagieren
+        _setze_voll_status(objekt_id, "fehlgeschlagen", ctx=ctx, fehler=e)
+        raise
+    anzahl = ergebnis.get("anzahl_erzeugt", 0)
+    _setze_voll_status(objekt_id, "fertig", ctx=ctx, anzahl_erzeugt=anzahl)
+    log.info("task_verfeinerung_vollstaendig objekt=%s user=%s fertig: "
+             "%d Objekt(e)", objekt_id, user_id, anzahl)
+    return {"objekt": ergebnis.get("objekt", objekt_id),
+            "anzahl_erzeugt": anzahl,
+            "anzahl_objekte": ergebnis.get("anzahl_objekte", 0),
+            "max_tiefe": ergebnis.get("max_tiefe", 0),
+            "garantie": ergebnis.get("garantie", False),
+            "organisch_beendet": ergebnis.get("organisch_beendet", False),
+            "roh": ergebnis}
+
+
 async def task_codegen(ctx: dict, objekt_id: str, user_id: str,
                        modell: str | None = None) -> dict:
     """arq-Job: generiere_code_aus_tabelle bzw. generiere_code_allgemein."""
@@ -310,8 +391,8 @@ class KiDevWorker:
     in Threads mit eigenem Loop laufen (s.o.).
     """
 
-    functions = [task_verfeinerung, task_codegen, task_import,
-                   task_import_laufen]
+    functions = [task_verfeinerung, task_verfeinerung_vollstaendig,
+                 task_codegen, task_import, task_import_laufen]
     on_startup = _startup
     on_shutdown = _shutdown
     redis_settings = staticmethod(_redis_settings)
@@ -324,6 +405,7 @@ class KiDevWorker:
 
 
 _AKTIV = {"task_verfeinerung": task_verfeinerung,
+          "task_verfeinerung_vollstaendig": task_verfeinerung_vollstaendig,
           "task_codegen": task_codegen,
           "task_import": task_import,
           "task_import_laufen": task_import_laufen}
@@ -353,6 +435,19 @@ async def queue_codegen(objekt_id: str, user_id: str,
     """Code-Generierung in die Queue (Batch — Konzept §19.9)."""
     return await enqueue("task_codegen", objekt_id, user_id,
                          modell=modell, prio=prio or tier_prio(user_id))
+
+
+async def queue_verfeinerung_vollstaendig(objekt_id: str, user_id: str,
+                                          prio: str | None = None) -> dict:
+    """Vollständige Verfeinerung in die Queue (§10.1a — Befund 22.12.).
+
+    Der synchrone Lauf überlebte die ~100 s des Cloudflare-Tunnels nicht
+    (HTTP 524, Job ohne Ergebnis): deshalb derselbe Batch-Pfad wie bei
+    /verfeinern — sofortiges job_id, Client pollt /api/queue/jobs/{job_id}
+    bzw. den Objekt-Status (data.verfeinern_voll_status).
+    """
+    return await enqueue("task_verfeinerung_vollstaendig", objekt_id, user_id,
+                         prio=prio or tier_prio(user_id))
 
 
 # ---------------------------------------------------------------- Tier (§19.9)

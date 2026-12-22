@@ -2417,8 +2417,11 @@ export const api = {
   // Alternativen bleiben als Geschwister stehen. Der Lauf endet organisch,
   // sobald die KI nichts mehr zerlegt — mehrere KI-Calls, deshalb dauert der
   // Aufruf deutlich länger als ein Einzelschritt.
+  // Befund 22.12. (Cloudflare-524): mit Queue gibt der Endpoint sofort eine
+  // QueueAntwort zurück ({queued: true, job: {job_id,...}}) und läuft im
+  // Worker weiter — der Client pollt queueJobStatus statt auf HTTP zu warten.
   verfeinernVollstaendig: (id: string) =>
-    req<VerfeinerungVollstaendigAntwort>(`/api/objekte/${id}/verfeinern_vollstaendig`,
+    req<VerfeinerungVollstaendigAntwort | QueueAntwort>(`/api/objekte/${id}/verfeinern_vollstaendig`,
                                          { method: 'POST' }),
   // 'Abstrahieren ↑' (Konzept §18.9.2): KI leitet aus den Kindern ein
   // übergeordnetes Objekt ab und setzt einen 'ersetzt'-Traceability-Link.
@@ -3098,6 +3101,11 @@ export const api = {
   /** Sidecar-Erreichbarkeit (Kopf-Badge). */
   chatHealth: () => req<ChatHealth>('/api/chat/health'),
 
+  /** Queue-Job-Status abfragen (Befund 22.12. — async Chat-Polling). */
+  queueJobStatus: (jobId: string) =>
+    req<{ job_id: string; status: string; fehler?: string; ergebnis?: string }>(
+      `/api/queue/jobs/${encodeURIComponent(jobId)}`),
+
   /** Datei in die Session hochladen (kein Content-Type-Header bei FormData!). */
   chatUpload: async (sessionId: string, workspaceId: string, file: File) => {
     const form = new FormData()
@@ -3378,6 +3386,9 @@ export interface ChatNachrichtAntwort {
   system_message?: ChatNachrichtV008 | null
   policy_violation?: string
   sidecar_fehler?: boolean
+  queued?: boolean
+  job_id?: string
+  job?: { queued: boolean; job_id: string | null; prioritaet: string }
 }
 
 /** Antwort von GET /api/chat/health. */

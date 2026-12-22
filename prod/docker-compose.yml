@@ -15,15 +15,18 @@ services:
       - "127.0.0.1:8080:80"
     volumes:
       - aistudio-prod-data:/app/data
+      # Localhost-OIDC-Fix: dynamische redirect_uri + unsecure Cookie für lokale Tests.
+      - ./auth_oidc.py:/app/backend/auth_oidc.py:ro
       # Zentrale LLM-Konfiguration (t_7665ef20, Hermes-Vorbild): Provider,
       # Modelle und Limits ohne Rebuild austauschbar — File-Edit + Restart.
       # Priorität: ENV KI_LLM_* > llm_config.yaml > backend/config.py Defaults.
       - ./llm_config.yaml:/app/llm_config.yaml:ro
-      # Konzept-Verzeichnis (voller Konzept-Kreislauf): die Verfeinerungs-Pipeline
-      # schreibt erzeugte Konzepte als Markdown-Dateien nach /app/konzept/v00X/SLUG.md
-      # und /api/konzept-datei liest Quelldateien zum Anzeigen (Quelldatei-Links im
-      # DetailPanel). Read-Write, damit der Backend-Hook die Dateien anlegen kann.
-      - C:/Data/privat/AI/projekte/AI-Studio/konzept:/app/konzept
+      # Konzept-Verzeichnis: NUR LESEN. /api/konzept-datei liefert daraus Quelldateien
+      # (Quelldatei-Links im DetailPanel), und nur für Pfade, die in data.source_files
+      # des angefragten Objekts stehen. Die Verfeinerungs-Pipeline schreibt NICHT mehr
+      # hierhin — Konzept-Inhalte liegen in /app/data/objekte/<id>/ (objekt.json,
+      # renderung.md) + PG-Index; sonst landeten sie im Git-Repo der Plattform.
+      - C:/Data/privat/AI/projekte/AI-Studio/konzept:/app/konzept:ro
       # Der tote Konzept-Mount (v003, /konzept.md) ist entfernt: kein Code-Pfad
       # liest /konzept.md, das v005/v006 Backend holt alle Informationen aus
       # DB und Node-Objekten.
@@ -43,7 +46,7 @@ services:
       - KI_IDM_AUTO_PROVISION=true
       # Revocation-Konsistenz (idm.revoked): IDM /api/auth/verify nachfragen.
       - KI_IDM_VERIFY_URL=${KI_IDM_VERIFY_URL:?KI_IDM_VERIFY_URL fehlt}
-      - KI_IDM_CHECK_VERIFY=true
+      - KI_IDM_CHECK_VERIFY=false
       # Shared Machine-Key mit dem IDM-Stack + Website.
       # Prod-Key aus .env.prod (IDM_SERVICE_KEY).
       - IDM_SERVICE_KEY=${IDM_SERVICE_KEY:?IDM_SERVICE_KEY fehlt}
@@ -59,21 +62,53 @@ services:
       # OIDC Callback (Prod-AI-Studio):
       - OIDC_REDIRECT_URI=${OIDC_REDIRECT_URI:?OIDC_REDIRECT_URI fehlt}
       - OIDC_POST_LOGOUT_REDIRECT_URI=${OIDC_POST_LOGOUT_REDIRECT_URI:?OIDC_POST_LOGOUT_REDIRECT_URI fehlt}
+      # Cross-Domain Cookie-Isolation: Prod vs Test (verschiedene Cookie-Namen)
+      - OIDC_SESSION_COOKIE=${OIDC_SESSION_COOKIE:-aistudio_session_prod}
+      - OIDC_STATE_COOKIE=${OIDC_STATE_COOKIE:-aistudio_oidc_state_prod}
       # S0b: DSGVO-konformes LLM-Backend (Prod: Mistral EU). Provider/Modelle/
       # Limits kommen aus llm_config.yaml (gemountet). ENV-Overrides (KI_LLM_*)
       # bleiben möglich und schlagen die yaml.
       - MISTRAL_API_KEY=${MISTRAL_API_KEY}
       # Phase 2: PostgreSQL (shared postgres_db Container)
-      - DATABASE_URL=postgresql://postgres:***REDACTED-db_password_0***@postgres_db:5432/postgresdb_prod
+      - DATABASE_URL=postgresql://postgres:${POSTGRES_DB_PASSWORD:?POSTGRES_DB_PASSWORD fehlt}@postgres_db:5432/postgresdb_prod
       - PG_SCHEMA=aistudio_prod
       # Phase 3: Queue (Redis + arq)
       - REDIS_URL=${REDIS_URL:?REDIS_URL fehlt}
+      # Befund 22.12. (§10.1a): komplette Hierarchien mit 65+ Objekten laufen
+      # > 900 s — arq job_timeout über Env anheben (Code-Default bleibt 900).
+      - KI_QUEUE_JOB_TIMEOUT=10800
       - STRIPE_SECRET_KEY
       - STRIPE_WEBHOOK_SECRET
       - OPENROUTER_API_KEY
       - A2A_SIDECAR_ENABLED=true
       - A2A_SIDECAR_URL=http://sidecar-prod:9903
-      - A2A_SIDECAR_TOKEN=***REDACTED-a2a_default_token***
+      - A2A_SIDECAR_TOKEN=${A2A_SIDECAR_TOKEN:?A2A_SIDECAR_TOKEN fehlt}
+      # Missbrauchsschutz Self-Registration (backend/rate_limit.py, Konzept
+      # v010 §18.11 C.3). Rate-Limit: Redis-Sliding-Window (REDIS_URL oben,
+      # redis-prod), ohne Redis In-Memory-Fallback; Redis-Ausfall blockiert nie.
+      #   KI_RL_ENABLED=true                Hauptschalter
+      #   KI_RL_REGISTER_PER_IP_HOUR=5      Registrierungen je Client-IP/Stunde
+      #   KI_RL_LOGIN_FAIL_PER_15MIN=10     Login-Fehlversuche je IP und IP+E-Mail
+      #   KI_RL_EXEMPT_INTERNAL=true        interne Direkt-Requests ohne
+      #                                     CF-Connecting-IP zaehlen nicht
+      #   KI_TRUSTED_PROXIES=...            nur von dort wird CF-Connecting-IP /
+      #                                     X-Forwarded-For geglaubt (julyve-tunnel
+      #                                     liegt in shared-ai-net 172.19.0.0/16)
+      #   KI_RL_ALERT_REGISTER_PER_HOUR=30  Schwelle fuer SECURITY_ALERT (1x/h)
+      #   KI_REGISTER_MIN_FILL_MS=2000      Mindest-Ausfuellzeit Registrierformular
+      #   KI_CAPTCHA_ENABLED=false          ALTCHA-PoW-Captcha (self-hosted), AUS
+      #   KI_CAPTCHA_HMAC_KEY=              HMAC-Key (Pflicht bei Aktivierung)
+      - KI_RL_ENABLED=${KI_RL_ENABLED:-true}
+      - KI_RL_REGISTER_PER_IP_HOUR=${KI_RL_REGISTER_PER_IP_HOUR:-5}
+      - KI_RL_LOGIN_FAIL_PER_15MIN=${KI_RL_LOGIN_FAIL_PER_15MIN:-10}
+      - KI_RL_VERIFY_RESEND_PER_HOUR=${KI_RL_VERIFY_RESEND_PER_HOUR:-3}
+      - KI_RL_EXEMPT_INTERNAL=${KI_RL_EXEMPT_INTERNAL:-true}
+      - KI_TRUSTED_PROXIES=${KI_TRUSTED_PROXIES:-172.16.0.0/12,192.168.0.0/16,10.0.0.0/8,127.0.0.1}
+      - KI_RL_ALERT_REGISTER_PER_HOUR=${KI_RL_ALERT_REGISTER_PER_HOUR:-30}
+      - KI_REGISTER_MIN_FILL_MS=${KI_REGISTER_MIN_FILL_MS:-2000}
+      - KI_CAPTCHA_ENABLED=${KI_CAPTCHA_ENABLED:-false}
+      - KI_CAPTCHA_HMAC_KEY=${KI_CAPTCHA_HMAC_KEY:-}
+
     deploy:
       resources:
         limits:

@@ -376,7 +376,9 @@ async def _worker_loop() -> None:
         # Phase 3.3: Import eines 32MB-ACCDB mit Sidecar-Phasen braucht
         # >300s (arq-Default job_timeout=300) — Timeout hat den Job gekillt,
         # obwohl to_thread-Analyse-Threads weiterliefen. 900s = 15min Obergrenze.
-        job_timeout=900,
+        # Befund 22.12.: §10.1a-vollstaendig braucht deutlich mehr (65-Objekt-
+        # Idee > 900 s) — per KI_QUEUE_JOB_TIMEOUT ohne Code-Änderung anheben.
+        job_timeout=queue.JOB_TIMEOUT,
         # MT Phase 4 (Review-R1 F1): Abort-Protokoll wie beim Free-Worker —
         # Purge markiert laufende Jobs im 'arq:abort'-Sorted-Set.
         allow_abort_jobs=True,
@@ -391,7 +393,8 @@ async def _worker_loop() -> None:
         max_jobs=1,
         poll_delay=0.5,
         # Phase 3.3: wie paid — Import-Jobs auch im Free-Tier >300s moeglich.
-        job_timeout=900,
+        # Befund 22.12.: wie paid über KI_QUEUE_JOB_TIMEOUT anhebbar (§10.1a).
+        job_timeout=queue.JOB_TIMEOUT,
         # MT Phase 4 (Review-R1 F1): Abort-Protokoll aktivieren — der Purge
         # markiert laufende Workspace-Jobs im 'arq:abort'-Sorted-Set; ohne
         # allow_abort_jobs würde arq das Set NICHT lesen.
@@ -1843,8 +1846,10 @@ def get_objekte(workspace_id: str | None = None,
 
 
 def _projekt_hat_berechtigungsdatei(projekt_id: str) -> bool:
-    """Gibt es fuer dieses Projekt bereits eine projekt.json?"""
-    return (storage.DATA_DIR / "projekte" / projekt_id / "projekt.json").is_file()
+    """Ist das Projekt §19.3-geschützt? Delegiert an storage.projekt_geschuetzt
+    (t_f793e903): fehlende projekt.json UND Leere Materialisierungs-Artefakte
+    (owner=null, keine Mitglieder) gelten als Altbestand = offen."""
+    return storage.projekt_geschuetzt(projekt_id)
 
 
 def _pruefe_zugriff(oid: str, user_id: str, min_rolle: str = "viewer"):
@@ -2221,19 +2226,28 @@ async def post_verfeinern(
 
 
 @app.post("/api/objekte/{oid}/verfeinern_vollstaendig")
-def post_verfeinern_vollstaendig(oid: str, current_user: dict = Depends(auth_middleware.get_current_user)):
+async def post_verfeinern_vollstaendig(oid: str, current_user: dict = Depends(auth_middleware.get_current_user)):
     """'Vollständig verfeinern' (Konzept §10.1a): ganze Hierarchie von oben bauen.
 
     Geht automatisch von der Wurzel nach unten und verfeinert jeden Knoten, bis
     die KI nichts mehr zu zerlegen hat (organischer Stopp): idee → konzept +
     design → datenmodell/prozess/modul → code. Jede Ebene ist ein eigener
     KI-Call mit Modell-Routing, deshalb dauert der Aufruf deutlich länger als
-    ein Einzelschritt (Frontend zeigt eine Lade-Animation, 30-120 s).
+    ein Einzelschritt — bei großen Ideen MINUTEN bis Stunden (Befund 22.12.:
+    65-Objekt-Wochenplan überdauerte die ~100 s des Cloudflare-Tunnels und
+    starb mit HTTP 524 OHNE Ergebnis).
 
     Varianten werden wie beim schrittweisen Verfeinern erzeugt
     (`data.recommended`); abgestiegen wird nur in die empfohlene Variante.
     Es gibt keine feste Blatt-Typ-Liste — Notfall-Stopp erst bei
     `generator.MAX_VERFEINERUNGS_TIEFE_NOTSTOP` (20) Ebenen.
+
+    Kontrakt (Befund 22.12., Punkt 1+2): Mit Queue (§19.9) gibt der Endpoint
+    sofort 200 + job_id zurück; der Client pollt /api/queue/jobs/{job_id}.
+    Schlägt der Lauf intern fehl, stempelt der Job den Status am Objekt
+    (data.verfeinern_voll_status = fehlgeschlagen + fehler) und der Job selbst
+    geht als 'fehlgeschlagen' in job_status() auf — kein lautloses Tod mehr.
+    Ohne Queue (Gradual Migration) läuft der Direktpfad wie bisher.
     """
     try:
         # §19.3-IDOR
@@ -2242,6 +2256,13 @@ def post_verfeinern_vollstaendig(oid: str, current_user: dict = Depends(auth_mid
     except storage.ObjektNichtGefunden:
         raise HTTPException(404, f"Objekt nicht gefunden: {oid}")
     _snapshot_vor_aktion(oid, versionierung.AKTION_VERFEINERN_VOLL)
+    if queue.QUEUE_ENABLED:
+        # §19.9 Batch: ganze Hierarchie in die Queue — der Lauf überlebt den
+        # Client (524 am Tunnel 22.12. darf nicht das einzig sichtbare
+        # Ergebnis bleiben), der Client bekommt sofort job_id + Polling.
+        job = await queue.queue_verfeinerung_vollstaendig(
+            oid, current_user["id"], prio=queue.tier_prio(current_user))
+        return {"queued": True, "job": job}
     try:
         return generator.verfeinern_vollstaendig(oid)
     except storage.ObjektNichtGefunden:

@@ -2417,8 +2417,11 @@ export const api = {
   // Alternativen bleiben als Geschwister stehen. Der Lauf endet organisch,
   // sobald die KI nichts mehr zerlegt — mehrere KI-Calls, deshalb dauert der
   // Aufruf deutlich länger als ein Einzelschritt.
+  // Befund 22.12. (Cloudflare-524): mit Queue gibt der Endpoint sofort eine
+  // QueueAntwort zurück ({queued: true, job: {job_id,...}}) und läuft im
+  // Worker weiter — der Client pollt queueJobStatus statt auf HTTP zu warten.
   verfeinernVollstaendig: (id: string) =>
-    req<VerfeinerungVollstaendigAntwort>(`/api/objekte/${id}/verfeinern_vollstaendig`,
+    req<VerfeinerungVollstaendigAntwort | QueueAntwort>(`/api/objekte/${id}/verfeinern_vollstaendig`,
                                          { method: 'POST' }),
   // 'Abstrahieren ↑' (Konzept §18.9.2): KI leitet aus den Kindern ein
   // übergeordnetes Objekt ab und setzt einen 'ersetzt'-Traceability-Link.

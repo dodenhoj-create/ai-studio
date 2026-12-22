@@ -258,3 +258,94 @@ def test_import_endpoint_queue_pfad(tmp_path, monkeypatch):
     assert gequeued["wurzel_id"] == body["wurzel_id"]
     assert gequeued["pfad"] == body["pfad"]
     assert gequeued["pfad"] and gequeued["pfad"].endswith(".accdb")
+
+
+# ------------------------------------- Vollständige Verfeinerung über Queue
+# (Befund 22.12.: SYNCHRON starb der Lauf am Cloudflare-Tunnel mit 524 und
+# ohne Ergebnis — §10.1a läuft jetzt über denselben Queue-Pfad wie
+# /verfeinern, mit Status-Stempel am Objekt für den Fehlerpfad.)
+
+def test_verfeinern_vollstaendig_queue_gibt_job_handle(client, monkeypatch):
+    """§10.1a über Queue: sofortige 200 + job_id (Tunnel-Kontrakt 22.12.)."""
+    # §19.3-IDOR: Override-User ist Owner (eigene projekt.json), Tier paid
+    obj = storage.neues_objekt("idee", "Voll-Idee", user="paid-user")
+    aufgerufen = {}
+
+    async def fake_queue_voll(objekt_id, user_id, prio=None):
+        aufgerufen.update(objekt_id=objekt_id, user_id=user_id, prio=prio)
+        return {"queued": True, "job_id": "job-voll-1", "prioritaet": "paid"}
+
+    monkeypatch.setattr(queue, "QUEUE_ENABLED", True)
+    monkeypatch.setattr(queue, "queue_verfeinerung_vollstaendig", fake_queue_voll)
+    app.dependency_overrides[auth_middleware.get_current_user] = (
+        lambda: {"id": "paid-user",
+                 "subscription": {"tier": "professional"}})
+    try:
+        r = client.post(f"/api/objekte/{obj['id']}/verfeinern_vollstaendig")
+    finally:
+        app.dependency_overrides.clear()
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["queued"] is True
+    assert body["job"]["job_id"] == "job-voll-1"
+    assert aufgerufen["objekt_id"] == obj["id"]
+    assert aufgerufen["user_id"] == "paid-user"
+    assert aufgerufen["prio"] == "paid"
+
+
+def test_verfeinern_vollstaendig_ohne_queue_direktpfad(client, monkeypatch):
+    """Gradual Migration (REDIS_URL leer): wie /verfeinern direkt + sofort."""
+    obj = storage.neues_objekt("idee", "Direkt-Voll-Idee")
+    monkeypatch.setattr(queue, "QUEUE_ENABLED", False)
+    ergebnis = {"objekt": obj["id"], "anzahl_erzeugt": 3,
+                "max_tiefe": 2, "garantie": True, "organisch_beendet": True,
+                "schritte": [], "uebersprungen": [], "erzeugte_typen": [],
+                "modell": "test"}
+    monkeypatch.setattr(generator, "verfeinern_vollstaendig",
+                        lambda *a, **k: ergebnis)
+    r = client.post(f"/api/objekte/{obj['id']}/verfeinern_vollstaendig")
+    assert r.status_code == 200
+    assert r.json() == ergebnis
+
+
+def test_task_vollstaendig_body_stempelt_fertig_am_objekt(client, monkeypatch):
+    """Job-Body: erfolgreich gelaufene Hierarchie macht sich am Objekt sichtbar."""
+    obj = storage.neues_objekt("idee", "Stempel-Ja")
+    monkeypatch.setattr(
+        generator, "verfeinern_vollstaendig",
+        lambda oid, *a, **k: {"objekt": oid, "anzahl_erzeugt": 7,
+                              "anzahl_objekte": 8, "max_tiefe": 3,
+                              "garantie": True, "organisch_beendet": True})
+    erg = queue._verfeinerung_vollstaendig_body(
+        {"job_id": "job-stempel-1"}, obj["id"], "u1")
+    assert erg["objekt"] == obj["id"]
+    assert erg["anzahl_erzeugt"] == 7
+    assert erg["roh"]["anzahl_objekte"] == 8
+    stempel = storage.lade_objekt(obj["id"])["data"]["verfeinern_voll_status"]
+    assert stempel["status"] == "fertig"
+    assert stempel["anzahl_erzeugt"] == 7
+    assert stempel["job_id"] == "job-stempel-1"
+    assert "fehler" not in stempel
+
+
+def test_task_vollstaendig_body_fehlerpfad_stempelt_und_reicht_weiter(client,
+                                                                      monkeypatch):
+    """Job-Body: interner Fehler wird AM OBJEKT sichtbar (Befund 22.12., Punkt 2)."""
+    obj = storage.neues_objekt("idee", "Stempel-Fehler")
+    storage.update_objekt(obj["id"], {"data": {"fachinhalt": "wichtig"}},
+                          user="user")
+
+    def explodiert(oid, *a, **k):
+        raise llm.LLMFehler("Modell ollama-cloud offline (429)")
+
+    monkeypatch.setattr(generator, "verfeinern_vollstaendig", explodiert)
+    with pytest.raises(llm.LLMFehler):
+        queue._verfeinerung_vollstaendig_body(
+            {"job_id": "job-stempel-2"}, obj["id"], "u1")
+    # Status am Objekt: fehlgeschlagen + fehler-Text; bestehende data-Schlüssel
+    # (fachinhalt) müssen das Stempeln überleben (update_objekt ersetzt data).
+    stempel = storage.lade_objekt(obj["id"])["data"]["verfeinern_voll_status"]
+    assert stempel["status"] == "fehlgeschlagen"
+    assert "Modell ollama-cloud offline" in stempel["fehler"]
+    assert stempel["job_id"] == "job-stempel-2"
+    assert storage.lade_objekt(obj["id"])["data"]["fachinhalt"] == "wichtig"
