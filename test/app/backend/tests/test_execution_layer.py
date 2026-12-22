@@ -51,7 +51,12 @@ def temp_dir(monkeypatch, tmp_path):
 
 @pytest.fixture()
 def exec_an(monkeypatch):
-    """Execution Layer aktiv, Quelle prod."""
+    """Execution Layer aktiv, Quelle prod.
+
+    Bewusst der Doppelsuffix-Wert 'aistudio-prod-prod' (war 22.12. live in
+    prod/.env Z.39, t_f793e903): jeder exec_an-Test prüft damit implizit die
+    bereichsgetreue Normalisierung auf den realen Container 'aistudio-prod'.
+    """
     monkeypatch.setenv("A2A_EXEC_ENABLED", "true")
     monkeypatch.setenv("A2A_EXEC_SOURCE", "aistudio-prod-prod")
     monkeypatch.setenv("A2A_EXEC_URL", "http://host.docker.internal:9900")
@@ -130,11 +135,13 @@ def test_validate_task_traegt_tasktyp_source_und_metadaten(exec_an, monkeypatch)
     meta = gerufen["meta"]["execution"]
     assert meta["task"] == "validate_docker_compose"
     assert meta["project"] == "wiki"
-    assert meta["source"] == "aistudio-prod-prod"
+    # t_f793e903: der Doppelsuffix-Wert aus der Fixture wird bereichsgetreu
+    # auf den realen Containernamen normalisiert.
+    assert meta["source"] == "aistudio-prod"
     # Der Text trägt denselben Auftrag (der Adapter reicht nur Text durch)
     assert "validate_docker_compose" in gerufen["nachricht"]
     assert erg["valid"] is True
-    assert erg["a2a"]["source"] == "aistudio-prod-prod"
+    assert erg["a2a"]["source"] == "aistudio-prod"
 
 
 def test_deploy_task_und_rueckgabe(exec_an, monkeypatch):
@@ -416,3 +423,107 @@ def test_api_execution_status_erreichbar(client, monkeypatch):
     assert body["erreichbar"] is True
     assert body["agent"] == "Hermes"
     assert body["bereich"] == "test"
+
+
+# --------------------------------------- t_f793e903: Quelle + Health-Normalisierung
+
+def test_deploy_auftrag_verlangt_health_feld(exec_an, monkeypatch):
+    """t_f793e903 Bug 3 (Antwort-Kontrakt): Der Deploy-Auftrag muss das
+    health-Feld im Antwort-JSON VERPFLICHTEND machen. Der Agent hat es ohne
+    explizite Anforderung weggelassen (22.12. lief er freiwillig 'running
+    (compose --wait bestanden, …)', heute fehlte das Feld komplett) — dann
+    fällt data.health auf 'unknown' zurück, obwohl der Container läuft."""
+    gerufen = _fange_sende(monkeypatch, '{"deployed": true}')
+    a2a_client.deploy_docker_compose("C:/x/y",
+                                     files={"docker-compose.yml": GUELTIG})
+    nachricht = gerufen["nachricht"]
+    assert "health" in nachricht, \
+        "Deploy-Auftrag muss das health-Feld im Antwort-JSON anfordern"
+    # Und die Anleitung nennt das 'running/compose --wait'-Muster, damit die
+    # Studio-Normalisierung (generator._normalisiere_health) verlässlich
+    # gesunde Container ohne definierten Healthcheck als healthy erkennt.
+    assert "compose --wait bestanden" in nachricht
+
+
+def test_execution_source_normalisiert_doppelsuffix(monkeypatch):
+    """t_f793e903 Bug 2: 'aistudio-prod-prod' (Doppelsuffix aus prod/.env)
+    wird bereichsgetreu auf den realen Containernamen normalisiert —
+    `docker cp aistudio-prod-prod:...` liefert "No such container", weil
+    nur `aistudio-prod` existiert."""
+    monkeypatch.setenv("A2A_EXEC_SOURCE", "aistudio-prod-prod")
+    assert a2a_client.execution_source() == "aistudio-prod"
+    monkeypatch.setenv("A2A_EXEC_SOURCE", "aistudio-test-test")
+    assert a2a_client.execution_source() == "aistudio-test"
+    # Korrekte Werte bleiben unangetastet
+    monkeypatch.setenv("A2A_EXEC_SOURCE", "aistudio-prod")
+    assert a2a_client.execution_source() == "aistudio-prod"
+    monkeypatch.setenv("A2A_EXEC_SOURCE", "aistudio-test")
+    assert a2a_client.execution_source() == "aistudio-test"
+    # Bewusst andere Container-Namen bleiben konfigurierbar
+    monkeypatch.setenv("A2A_EXEC_SOURCE", "my-studio-container")
+    assert a2a_client.execution_source() == "my-studio-container"
+
+
+def test_deploy_source_path_nutzt_normalisierten_container(
+        exec_an, temp_dir, monkeypatch):
+    """docker-cp-Zweig (t_f793e903 Bug 2): Objekt mit data.pfad unter
+    generiert/ → source_path gesetzt; der Container im A2A-Auftrag ist der
+    NORMALISIERTE ('aistudio-prod' statt 'aistudio-prod-prod')."""
+    idee = storage.neues_objekt("idee", "Src App", user="u1")
+    code = storage.neues_objekt("code", "docker-compose.yml", parent=idee["id"],
+                                data={"code": GUELTIG, "sprache": "yaml",
+                                      "validated": True,
+                                      "pfad": "generiert/src-app/docker-compose.yml"})
+    gerufen = {}
+
+    def fake_deploy(path, **kwargs):
+        gerufen.update(kwargs)
+        return {"task": "deploy_docker_compose", "deployed": True,
+                "container_id": "cid123", "health": "healthy", "port": 3012,
+                "errors": []}
+    monkeypatch.setattr(generator.a2a_client, "deploy_docker_compose", fake_deploy)
+
+    erg = generator.deploye_code_objekt(code["id"])
+    assert erg["deployed"] is True
+    assert gerufen["container"] == "aistudio-prod", \
+        "docker cp braucht den realen Containernamen (kein Doppelsuffix)"
+    assert gerufen["source_path"] == "/app/data/generiert/src-app"
+
+
+def test_deploy_health_running_wird_healthy(exec_an, temp_dir, monkeypatch):
+    """t_f793e903 Bug 3: Hermes antwortet 'running (compose --wait bestanden,
+    kein Healthcheck definiert)' — das muss als healthy (degraded-OK) am
+    Objekt landen, nicht als health:'unknown'."""
+    code = storage.neues_objekt("code", "docker-compose.yml",
+                                data={"code": GUELTIG, "sprache": "yaml",
+                                      "validated": True})
+    monkeypatch.setattr(
+        generator.a2a_client, "deploy_docker_compose",
+        lambda path, **kwargs: {
+            "task": "deploy_docker_compose", "deployed": True,
+            "container_id": "cid", "port": 3013,
+            "health": "running (compose --wait bestanden, kein Healthcheck "
+                      "definiert)", "errors": []})
+    erg = generator.deploye_code_objekt(code["id"])
+    assert erg["deployed"] is True
+    d = storage.lade_objekt(code["id"])["data"]
+    assert d["health"] == "healthy", \
+        "'running/compose --wait bestanden' muss als healthy normalisiert werden"
+
+
+@pytest.mark.parametrize("roh,erwartet", [
+    ("healthy", "healthy"),
+    ("Up 45 seconds", "healthy"),
+    ("running (compose --wait bestanden, kein Healthcheck definiert)", "healthy"),
+    ("compose --wait bestanden", "healthy"),
+    ("unhealthy", "unhealthy"),
+    ("Restarting (1) 12 seconds", "unhealthy"),
+    ("Exited (0) 3 seconds ago", "unhealthy"),
+    ("dead", "unhealthy"),
+    ("", "unknown"),
+    (None, "unknown"),
+    ("kein status", "unknown"),
+])
+def test_normalisiere_health(roh, erwartet):
+    """t_f793e903 Bug 3 (Unit): Hermes-Health-Freitext → §18.15-ENUM."""
+    assert generator._normalisiere_health(roh) == erwartet

@@ -123,3 +123,21 @@ Um das neue v010-Preismodell (`Starter` = Code-Export & Eigenbetrieb, `Team` = b
 1. Vor Erstellung bzw. Freigabe eines `PIPELINE_PROMOTE`-Tasks auf eine `RunEnvironment` mit `runtime_provider = 'JULYVE_MANAGED_RUN_HUB'` und `environment_stage = 'PROD'` zählt das Backend alle aktiven `PROD`-`DeploymentInstance`-Knoten dieses Workspaces auf dem Managed Run Hub (ausgenommen eine Vorgänger-Instanz derselben logischen `Application`, die durch dieses Release auf `END_OF_LIFE` abgelöst wird!).
 2. Ist `workspace.tier IN ('free', 'starter')` → Ablehnung mit HTTP `402` und Hinweis: *„Produktiv-Hosting im Managed Run Hub ist ab Team inklusive. Alternativ können Sie den vollständigen App-Quellcode (ab Starter) exportieren und auf Ihrer eigenen Infrastruktur betreiben.“*
 3. Ist `workspace.tier IN ('team', 'business_cloud')` und `active_managed_apps >= (max_managed_apps + addon_managed_apps)` → Ablehnung mit HTTP `402` und 1-Klick-Option im UI, eine weitere Managed Run App (+350 €/Monat) bzw. ein 5er-Paket (+1.500 €/Monat) zuzubuchen oder die Anwendung per ODDS-Export auf eigener Infrastruktur zu betreiben.
+
+---
+
+### 7.5 Deployment-Artefakt als Standard-Output jeder vollständigen Generierung (v010-Erweiterung, 22.12.2026)
+
+**Problemstellung (KMU-User-Test 22.12.2026):** Zwei Verfeinerungsläufe auf der Wochen-Essensplan-Idee erzeugten 65 fachliche Objekte — aber kein deploybares Artefakt. Der Deploy-Button hat kein Ziel (`Deploy gilt nur für code-Objekte mit docker-compose-Inhalt`). Der USP „Vom Konzept zum Code" endet vor dem Deploy — der Kunde muss selbst Hand anlegen.
+
+**Regel (verbindlich):** Jede vollständige Generierung (`verfeinern_vollstaendig`) erzeugt als Abschluss ein **deploybares Compose-Stack-Artefakt** — ein `code`-Objekt mit `docker-compose.yaml`-Inhalt, konsistent zur Deploy-Prüfung (§18.15: code-Objekt mit docker-compose-Inhalt + `validated`).
+
+**Konsolidierung statt Explosion:** Die generierten Einzel-Fragmente (REST-Endpoint, Frontend-Komponenten, Zustands-Mappings) fließen in EINEN lauffähigen App-Stack: `docker-compose.yaml` + App-Code (`app.py` / `index.html` / `Dockerfile`) als Geschwister-code-Objekte unter dem Wurzel-`design`-Knoten. Nicht 15 lose code-Objekte, sondern ein konsolidierter Stack.
+
+**Template-Orientierung:** Der generierte Stack orientiert sich an der Public-Vorlage „Docker-Compose-Stack FastAPI + PostgreSQL + Redis" (`tpl_compose_stack`, 3-Service-Stack: api + db + cache, Healthcheck, benannte Volumes).
+
+**Hochgeladene Bestandsdaten:** Wenn am Projekt `data.source_files` hängen (z.B. `alle_rezepte.json`), werden diese als Volume-Mount oder COPY-Referenz in der Compose-Datei berücksichtigt — der Kunde bringt Daten, die App soll sie nutzen.
+
+**owner-Konsistenz:** Das generierte Compose-Objekt muss in einem Projekt mit korrektem `owner` landen (Abstimmung mit t_f793e903-Fix: `projekt.json` `owner:null` bricht Deploy frisch angelegter Projekte).
+
+**Erfolgsmäß:** Ein Kunde kommt von „Ich will X" bis „App läuft" OHNE manuelles Compose-Schreiben. Der Deploy-Button hat immer ein Ziel.

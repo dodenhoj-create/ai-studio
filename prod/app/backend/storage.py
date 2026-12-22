@@ -495,12 +495,12 @@ def alle_objekte(user_id: str | None = None,
     def _hat_wurzel_zugriff(root_id: str, user_id: str) -> bool:
         ergebnis = zugriff_cache.get(root_id)
         if ergebnis is None:
-            try:
-                projekt = _lade_projekt(root_id)
-            except ObjektNichtGefunden:
-                projekt = None
-            # Altbestand ohne Projekt-Datei (owner=None) wird immer gezeigt.
-            ergebnis = projekt is None or hat_zugriff(root_id, user_id, "viewer")
+            # t_f793e903: 'geschützt?' über projekt_geschuetzt (Datei fehlt
+            # ODER Leeres Materialisierungs-Artefakt = offen). Ein Lesen darf
+            # NIE eine owner=null-projekt.json materialisieren — genau das
+            # hat frisch angelegte Wurzeln für den Creator gesperrt.
+            ergebnis = (not projekt_geschuetzt(root_id)
+                        or hat_zugriff(root_id, user_id, "viewer"))
             zugriff_cache[root_id] = ergebnis
         return ergebnis
 
@@ -565,8 +565,12 @@ def _lade_projekt(projekt_id: str) -> dict:
     """Projekt-JSON laden, mit Altbestand-Fallback auf objekt.json (§19.3).
 
     Altbestaende: Projekte existieren nur als objekt.json unter data/objekte/.
-    Dann liefert diese Funktion eine Minimal-Projekt-Struktur, die bei der
-    ersten Aenderung nach data/projekte/ migriert wird.
+    Dann liefert diese Funktion eine READ-ONLY Minimal-Struktur (owner=None
+    -> Dev/Altbestand). t_f793e903: Der Fallback schreibt die projekt.json
+    NICHT mehr auf Platte — genau dieses Materialisieren hat bei der ersten
+    Lesung owner=null-Dateien erzeugt und danach den Creator ausgesperrt
+    (Deploy-403). Eine echte projekt.json entsteht nur noch explizit
+    (projekt_anlegen beim Wurzel-Create, mitglied_hinzufuegen & Co.).
     """
     p = _projekt_pfad(projekt_id)
     if p.is_file():
@@ -576,15 +580,13 @@ def _lade_projekt(projekt_id: str) -> dict:
         obj = lade_objekt(projekt_id)
     except ObjektNichtGefunden:
         raise ObjektNichtGefunden(projekt_id)
-    projekt = {
+    return {
         "id": projekt_id,
         "owner": None,
         "mitglieder": [],
         "created": obj.get("created"),
         "modified": obj.get("modified"),
     }
-    _schreibe_projekt(projekt)
-    return projekt
 
 
 def _schreibe_projekt(projekt: dict) -> None:
@@ -592,6 +594,27 @@ def _schreibe_projekt(projekt: dict) -> None:
     pfad = _projekt_pfad(projekt["id"])
     _schreibe_json(pfad, projekt)
     projekt["modified"] = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime())
+
+
+def projekt_geschuetzt(projekt_id: str) -> bool:
+    """§19.3: Ist dieses Projekt durch eine Berechtigungsdatei GESCHÜTZT?
+
+    False (Altbestand/Dev-Modus — Zugriff uneingeschränkt), wenn
+    (a) keine projekt.json existiert oder
+    (b) die Datei ein Leeres Materialisierungs-Artefakt ist: owner=null UND
+        keine Mitglieder (t_f793e903 — entstanden aus dem alten
+        Altbestand-Fallback, der bei der ersten Lesung owner=null schrieb).
+        Solche Projekte gehören niemandem → offen wie Altbestand, statt
+        'niemand hat Zugriff' (Deploy-403, Objekt unsichtbar).
+    """
+    p = _projekt_pfad(projekt_id)
+    if not p.is_file():
+        return False
+    try:
+        projekt = json.loads(p.read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        return False
+    return projekt.get("owner") is not None or bool(projekt.get("mitglieder"))
 
 
 def projekt_anlegen(projekt_id: str, owner_user_id: str) -> dict:
@@ -718,8 +741,10 @@ def _filtere_zugaengliche_wurzeln(wurzeln: list[dict],
         return wurzeln
     zugaenglich = []
     for w in wurzeln:
-        pfad = _projekt_pfad(w["id"])
-        if pfad.is_file():
+        # t_f793e903: 'geschützt?' zentral über projekt_geschuetzt — fehlende
+        # projekt.json UND Leere Materialisierungs-Artefakte (owner=null,
+        # keine Mitglieder) gelten als Altbestand (offen).
+        if projekt_geschuetzt(w["id"]):
             # Explizite Berechtigung vorhanden -> pruefen
             if hat_zugriff(w["id"], user_id, "viewer"):
                 zugaenglich.append(w)

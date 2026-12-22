@@ -112,10 +112,23 @@ def execution_token() -> str:
 def execution_source() -> str:
     """Herkunfts-Kennung der Execution-Tasks: prod | test (§18.15).
 
-    Test-Container: Default `aistudio-test` — generierte Projekte landen
-    unter `/opt/data/projects/test/` mit Ports ab 3020 (Konzept §18.15).
+    Test-Container: Default `aistudio-test`. Der Wert ist zugleich der
+    QUELLE-Container für `docker cp` beim Deploy (generator.deploye_code_objekt)
+    — er muss den realen Containernamen treffen.
+
+    t_f793e903: Falsch gebildete Werte mit bekanntem Präfix — v.a. der
+    Doppelsuffix 'aistudio-prod-prod' (war live in prod/.env) — werden
+    bereichsgetreu auf den realen Container normalisiert ('aistudio-prod'),
+    sonst liefert der docker-cp-Zweig "No such container". Bewusst andere
+    Namen (andere Container-Umgebungen) bleiben unverändert konfigurierbar.
     """
-    return _env("A2A_EXEC_SOURCE", "aistudio-test") or "aistudio-test"
+    roh = (_env("A2A_EXEC_SOURCE", "aistudio-test") or "aistudio-test").strip()
+    if roh in ("aistudio-test", "aistudio-prod"):
+        return roh
+    if roh.lower().startswith("aistudio-"):
+        bereich = "test" if "test" in roh.lower() else "prod"
+        return f"aistudio-{bereich}"
+    return roh
 
 
 def execution_timeout() -> float:
@@ -457,6 +470,11 @@ def deploy_docker_compose(project_path: str, *,
         "`docker compose ps` auswerten (State/Health).",
         "container_id = Name/ID des primären Containers, port = der gemappte "
         "Host-Port im JSON (sonst null).",
+        "health = PFLICHT-Feld im Antwort-JSON: 'healthy' bei definiertem "
+        "Healthcheck mit Status healthy; 'running (compose --wait bestanden, "
+        "kein Healthcheck definiert)' wenn up --wait ohne definierten "
+        "Healthcheck durchlief; sonst der State aus `docker compose ps` "
+        "(z.B. 'Up 45 seconds', 'unhealthy'). Nie weglassen.",
         "Bei JEDEM Fehler: deployed=false und errors=KLARE Ursache (z.B. "
         "'docker cp: no such container', Build-/Konfig-Fehler mit stderr-"
         "Ausschnitt, 'compose-Datei fehlt'). Nie ein vages deployed:false ohne Grund.",

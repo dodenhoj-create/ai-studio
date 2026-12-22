@@ -1846,8 +1846,10 @@ def get_objekte(workspace_id: str | None = None,
 
 
 def _projekt_hat_berechtigungsdatei(projekt_id: str) -> bool:
-    """Gibt es fuer dieses Projekt bereits eine projekt.json?"""
-    return (storage.DATA_DIR / "projekte" / projekt_id / "projekt.json").is_file()
+    """Ist das Projekt §19.3-geschützt? Delegiert an storage.projekt_geschuetzt
+    (t_f793e903): fehlende projekt.json UND Leere Materialisierungs-Artefakte
+    (owner=null, keine Mitglieder) gelten als Altbestand = offen."""
+    return storage.projekt_geschuetzt(projekt_id)
 
 
 def _pruefe_zugriff(oid: str, user_id: str, min_rolle: str = "viewer"):

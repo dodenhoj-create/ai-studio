@@ -498,10 +498,13 @@ def test_altbestand_ohne_berechtigungsdatei_bleibt_offen(idor_env, monkeypatch):
     monkeypatch.setattr(storage, "KANBAN_DB",
                         idor_env / "alt" / ".ki-dev" / "kanban.db")
     client = TestClient(app)
-    # Storage direkt: Altbestand-Objekt OHNE Berechtigungsdatei
-    # (Bewusst KEIN 'idee' — das würde automatisch projekt.json anlegen;
-    # 'konzept' als Wurzel beschreibt den Altbestand vor §19.3)
+    # Storage direkt: Altbestand-Objekt OHNE Berechtigungsdatei.
+    # (t_f793e903: seit dem Wurzel-Create-Fix legt JEDES parentless Objekt
+    # eine projekt.json mit owner an — Altbestand wird simuliert, indem die
+    # beim Create angelegte Datei entfernt wird, genau wie beim historischen
+    # Bestand vor §19.3.)
     obj = storage.neues_objekt("konzept", "Legacy", user=None)
+    (idor_env / "alt" / "projekte" / obj["id"] / "projekt.json").unlink()
     # projekt.json existiert nicht
     assert not (idor_env / "alt" / "projekte" / obj["id"] / "projekt.json").is_file()
     # Ohne Auth-Header (Dev-Modus, keine User) = offen

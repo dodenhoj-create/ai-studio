@@ -392,7 +392,14 @@ def _darf_node_loeschen(node: dict, workspace_id: str, user: dict) -> bool:
 
 @asynccontextmanager
 async def _eam_conn(workspace_id: str, user: dict):
-    """Connection mit RLS-TX-Kontext: Pool-Acquire + Transaktion + GUCs."""
+    """Connection mit RLS-TX-Kontext: Pool-Acquire + Transaktion + GUCs.
+
+    t_e6bb502e: Zentraler Lese-Gate — jeder Workspace-Datenzugriff der
+    EAM-Router läuft durch _eam_conn und wird VOR dem Öffnen der
+    Transaktion auf Membership ODER Tier 'public' geprüft (Dev-Mode
+    ausgenommen).
+    """
+    await _gate_lesezugriff(workspace_id, user)
     pool = await database.get_pool()
     if pool is None:
         raise HTTPException(503, "PostgreSQL nicht konfiguriert")
@@ -425,6 +432,82 @@ async def _gate_schreibschutz(workspace_id: str) -> None:
             403,
             "Workspace ist gekündigt (Read-Only-Modus) — Schreiboperationen "
             "blockiert. Datenexport bleibt bis zum Löschdatum möglich.")
+
+
+# =============================================================================
+# v009 Kapitel 04 §4.2/§6.3 + t_e6bb502e: Workspace-Zugriffsgate App-Level.
+#
+# WARUM App-Level: Der App-Pool verbindet als DB-Superuser — PostgreSQL-RLS
+# (FORCE ROW LEVEL SECURITY in jedem Workspace-Schema) greift für
+# Superuser-Verbindungen NICHT. Die RLS-Policies sind Defense-in-Depth für
+# den Fall, dass der Pool je als unprivilegierter User verbindet; DIESE
+# Gates sind die wirksame Enforcement-Schicht der Anwendung.
+#
+# Bisheriger Zustand (Lücke, 21.12. gefunden): Jeder registrierte User hat
+# global role='admin' (users.rolle) und _wirksame_rolle() fällt ohne
+# Membership-Zeile auf users.rolle zurück → jeder authentifizierte User
+# konnte JEDEM Workspace (auch Public Vorlagen, auch fremde wie bbbbbbbb)
+# Knoten schreiben und alle Daten lesen.
+#
+# Regeln:
+#   Lesen:    aktive Membership (beliebige Rolle) ODER Tier 'public'
+#             (impliziter Lesezugriff für ALLE, v008 §4.2).
+#   Schreiben: Tier public → NUR Membership admin/owner (Plattform-Admin);
+#             normale Workspaces → Membership admin/owner/member.
+#             Viewer/billing_only/service_account/ohne Membership → 403.
+#   Dev-Mode-Fallback-User (id='user', kein UUID) bleibt erlaubt —
+#   bestehende Tests und Dev-Zugriffe laufen unverändert weiter.
+# =============================================================================
+
+async def _gate_lesezugriff(workspace_id: str, user: dict) -> None:
+    """403 wenn der User den Workspace nicht lesen darf.
+
+    v008 §4.2: Tier-'public'-Workspaces sind implizit für alle registrierten
+    Nutzer lesbar (stakeholder_viewer-Äquivalent) — OHNE Membership-Zeile.
+    Alle anderen Workspaces erfordern eine aktive Membership (Kapitel 15.4:
+    status='active', revoked_at IS NULL).
+    """
+    user_id = str(user.get("id") or "")
+    if not _ist_uuid(user_id):
+        return  # Dev-Mode-Fallback (id='user') — Tests/Dev bleiben funktional
+    try:
+        info = await database.workspace_info_holen(workspace_id)
+    except Exception:  # noqa: BLE001 — Info-Fehler = nicht-öffentlich behandeln
+        info = None
+    if info is not None and str(info.get("tier") or "") == "public":
+        return
+    membership = await database.workspace_membership_holen(workspace_id, user_id)
+    if membership is None:
+        raise HTTPException(
+            403, "Kein Zugriff auf diesen Workspace — keine aktive Membership")
+
+
+async def _gate_schreibrechte(workspace_id: str, user: dict) -> None:
+    """403 wenn der User im Workspace keine Schreibrechte hat.
+
+    v009 §4.2: Der Public Workspace ist für alle lesbar, aber strikt
+    read-only — Schreiben exklusiv für Membership admin/owner
+    (Plattform-Admins). Normale Workspaces: Schreiben ab Membership-Rolle
+    'member' (→ domain_architect, Kapitel 04 §4.3); viewer/billing_only/
+    ohne Membership → 403. Das JWT-Rollen-Fallback (users.rolle='admin')
+    berechtigt NICHT mehr — nur die Membership-Zeile zählt.
+    """
+    user_id = str(user.get("id") or "")
+    if not _ist_uuid(user_id):
+        return  # Dev-Mode-Fallback
+    info = await database.workspace_info_holen(workspace_id)
+    tier = str((info or {}).get("tier") or "")
+    membership = await database.workspace_membership_holen(workspace_id, user_id)
+    rolle = str((membership or {}).get("role") or "")
+    if tier == "public":
+        if rolle not in ("admin", "owner"):
+            raise HTTPException(
+                403, "Der Public Workspace ist read-only — Schreiben ist "
+                     "nur Plattform-Admins (Membership admin/owner) erlaubt")
+    elif rolle not in ("admin", "owner", "member"):
+        raise HTTPException(
+            403, "Keine Schreibrechte in diesem Workspace "
+                 "(erforderlich: Membership admin/owner/member)")
 
 
 def _row_zu_dict(row: asyncpg.Record | None,
@@ -706,6 +789,7 @@ async def put_dashboard_layout(
         uuid_mod.UUID(workspace_id)
     except ValueError as exc:
         raise HTTPException(400, f"Ungültige workspace_id: {workspace_id}") from exc
+    await _gate_schreibrechte(workspace_id, user)
     layout_json = _layout_json_bauen(layout)
     if not layout_json["widgetReihenfolge"]:
         raise HTTPException(400, "widgetReihenfolge darf nicht leer sein")
@@ -1960,6 +2044,7 @@ async def post_node(
     user: dict = Depends(get_current_user),
 ) -> dict:
     await _gate_schreibschutz(body.workspace_id)
+    await _gate_schreibrechte(body.workspace_id, user)
     async with _eam_conn(body.workspace_id, user) as conn:
 
         # Layer/Type-Validierung (zusätzlich zum DB-Constraint)
@@ -2148,6 +2233,7 @@ async def delete_node(
     user: dict = Depends(get_current_user),
 ) -> dict:
     await _gate_schreibschutz(workspace_id)
+    await _gate_schreibrechte(workspace_id, user)
     if not _ist_uuid(node_id):
         raise HTTPException(400, f"Ungültige node_id: {node_id}")
     async with _eam_conn(workspace_id, user) as conn:
@@ -2372,6 +2458,7 @@ async def patch_node(
     user: dict = Depends(get_current_user),
 ) -> dict:
     await _gate_schreibschutz(workspace_id)
+    await _gate_schreibrechte(workspace_id, user)
     async with _eam_conn(workspace_id, user) as conn:
 
         # Optimistic Concurrency: rev muss übereinstimmen
@@ -2811,6 +2898,7 @@ async def post_edge(
     user: dict = Depends(get_current_user),
 ) -> dict:
     await _gate_schreibschutz(body.workspace_id)
+    await _gate_schreibrechte(body.workspace_id, user)
     async with _eam_conn(body.workspace_id, user) as conn:
 
         # Edge-Type-Whitelist (v007 Phase 1, Konzept §5/A.2.5): edge_type war
@@ -2906,6 +2994,7 @@ async def delete_edge(
     _eam_conn-Kontext, identisch zu POST /edges (anlegen ⇒ entfernen erlaubt).
     """
     await _gate_schreibschutz(workspace_id)
+    await _gate_schreibrechte(workspace_id, user)
     if not _ist_uuid(edge_id):
         raise HTTPException(400, f"Ungültige edge_id: {edge_id}")
     async with _eam_conn(workspace_id, user) as conn:
@@ -3158,6 +3247,7 @@ async def post_ownership(
         raise HTTPException(400, f"Ungültiger pillar: {body.pillar}. Erlaubt: {erlaubte_pillars}")
 
     await _gate_schreibschutz(body.workspace_id)
+    await _gate_schreibrechte(body.workspace_id, user)
     async with _eam_conn(body.workspace_id, user) as conn:
         # Node muss existieren
         exists = await conn.fetchval(
@@ -3323,6 +3413,7 @@ async def patch_quality_seal(
     user: dict = Depends(get_current_user),
 ) -> dict:
     await _gate_schreibschutz(workspace_id)
+    await _gate_schreibrechte(workspace_id, user)
     async with _eam_conn(workspace_id, user) as conn:
 
         current = await _fetch_node(conn, workspace_id, node_id)
@@ -3907,6 +3998,7 @@ async def save_saved_view(
     user: dict = Depends(get_current_user),
 ) -> dict:
     """View speichern (Upsert auf (workspace, user, name))."""
+    await _gate_schreibrechte(workspace_id, user)
     async with _eam_conn(workspace_id, user) as conn:
         await _require_inv_views(conn)
         row = await conn.fetchrow(
@@ -3946,6 +4038,7 @@ async def delete_saved_view(
     """View löschen (RLS stellt sicher: nur die eigenen Zeilen im Workspace)."""
     if not _ist_uuid(view_id):
         raise HTTPException(400, "Ungültige view_id")
+    await _gate_schreibrechte(workspace_id, user)
     async with _eam_conn(workspace_id, user) as conn:
         await _require_inv_views(conn)
         row = await conn.fetchrow(
@@ -4003,38 +4096,138 @@ def _landscape_knoten(gid: str, name: str, node_type: str,
     }
 
 
+# Task t_5635aab2: Technische Artefakte, die NICHT in den Landscape-Explorer
+# gehören (der Baum ist fachlich — idee/konzept/prozess/attribut). Jeder
+# Konzept-Generierungslauf erzeugt laufend neue datenmodell-Kinder ("Request"/
+# "Entitaet"), code/test/modul/design/entscheidungstabelle ebenso — ein
+# Endpoint-Filter ist die einzige dauerhafte Lösung (Cleanup allein reicht
+# nicht). 'attribut' bleibt bewusst SICHTBAR: Attribute sind fachliche
+# Merkmale eines Objekts (z.B. "Kundennr"), keine technischen Artefakte —
+# nur Generator-Nebenprodukte wären technisch. Mit Julian abgestimmt (21.12.).
+LANDSCAPE_TECHNISCHE_TYPEN = frozenset({
+    "datenmodell", "code", "test", "modul", "design", "entscheidungstabelle",
+})
+
+
 async def _landscape_idee_baum(
     conn: asyncpg.Connection,
+    workspace_id: str,
+    user: dict,
 ) -> tuple[list[dict], int]:
     """KI-Entwicklungsobjekte (objekte_index) als Parent/Child-Baum.
 
     Qualifizierter Tabellen-Name (database.PG_SCHEMA, wie database.py
     _t_objekte), da der search_path innerhalb der _eam_conn auf das
     Workspace-Schema zeigt. Fehlt die Tabelle (Index nie gebaut) → leere Liste.
+
+    Multi-Tenant-Isolation (t_262ebf4d, Konzept §17 / AD-v009-17-01):
+    Der Ideen-Baum ist STRENG auf die angefragte `workspace_id` gefiltert.
+    Bindung eines Objekts = workspace_id seiner BAUM-WURZEL (Vererbung über
+    die parent-Kette, Konzept §17.2.2 — die je-Zeile geführte workspace_id-
+    Spalte von Kindern kann veraltet sein, die Wurzel ist maßgeblich).
+    Objekte mit Wurzel OHNE workspace_id (echter Altbestand) und Objekte
+    fremder Workspaces werden NICHT gezeigt — der Legacy-Fallback der
+    Lesepfade ("ohne workspace_id = immer sichtbar") gilt hier ausdrücklich
+    NICHT. Zusätzlich prüft §19.3 den User-Zugriff auf die Projekt-Wurzel
+    (analog /api/objekte): ein Workspace-Mitglied ohne Projekt-Zugriff sieht
+    den Teilbaum nicht.
+
+    Technische Typen (LANDSCAPE_TECHNISCHE_TYPEN) werden ausgeblendet: ein
+    Kind dessen direkter Parent gefiltert wurde, hängt sich an den nächsten
+    sichtbaren Vorfahren (Verwaisten-Ketten heilen so selbst); hat es keinen
+    sichtbaren Vorfahren, wird es Wurzel. idee_gesamt zählt nur sichtbare
+    fachliche Objekte.
     """
     schema = getattr(database, "PG_SCHEMA", "") or ""
     tabelle = f'"{schema}".objekte_index' if schema else "objekte_index"
     try:
         rows = await conn.fetch(
-            f"SELECT id, type, title, status, parent FROM {tabelle}")
-    except asyncpg.exceptions.UndefinedTableError:
+            f"SELECT id, type, title, status, parent, workspace_id "
+            f"FROM {tabelle}")
+    except (asyncpg.exceptions.UndefinedTableError,
+            asyncpg.exceptions.UndefinedColumnError):
+        # Tabelle nie gebaut oder Migration 0026 noch nicht gelaufen
+        # → leerer Ideen-Zweig statt 500.
         return [], 0
 
-    objekte: dict[str, dict] = {}
-    parents: dict[str, str | None] = {}
+    # Alle Parent-Beziehungen + Workspace-Bindungen merken (auch für
+    # gefilterte Objekte — der Vorfahren-/Wurzel-Walkup braucht die
+    # komplette Kette), aber nur fachliche Objekte des ANGEFRAGTEN
+    # Workspaces in den Baum aufnehmen.
+    alle_parents: dict[str, str | None] = {}
+    eigene_ws: dict[str, str | None] = {}
     for r in rows:
         oid = str(r["id"])
+        alle_parents[oid] = str(r["parent"]) if r["parent"] is not None else None
+        ws = r["workspace_id"]
+        eigene_ws[oid] = str(ws) if ws is not None else None
+
+    def _wurzel(oid: str) -> str:
+        """Baum-Wurzel von oid (parent-Kette hoch, Zyklus-sicher)."""
+        gesehen = {oid}
+        cur = alle_parents.get(oid)
+        root = oid
+        while cur and cur not in gesehen:
+            gesehen.add(cur)
+            root = cur
+            cur = alle_parents.get(cur)
+        return root
+
+    # §19.3: Projekt-Zugriff des Users auf die Wurzel (viewer genügt zum
+    # Sehen). Wurzeln OHNE projekt.json (Altbestand) bleiben offen —
+    # identisch zu _pruefe_zugriff im API-Layer. Gecacht je Wurzel.
+    from .. import storage as _storage
+    _zugriff_cache: dict[str, bool] = {}
+
+    def _wurzel_sichtbar(root_id: str) -> bool:
+        sichtbar = _zugriff_cache.get(root_id)
+        if sichtbar is None:
+            if not (_storage.DATA_DIR / "projekte" / root_id
+                    / "projekt.json").is_file():
+                sichtbar = True  # Altbestand/Dev-Modus: kein Zugriffsschutz
+            else:
+                sichtbar = _storage.hat_zugriff(
+                    root_id, str(user.get("id") or "user"), "viewer")
+            _zugriff_cache[root_id] = sichtbar
+        return sichtbar
+
+    objekte: dict[str, dict] = {}
+    for r in rows:
+        oid = str(r["id"])
+        if str(r["type"]) in LANDSCAPE_TECHNISCHE_TYPEN:
+            continue  # technisches Artefakt → nicht im Landscape-Baum
+        # Workspace-Filter: Bindung über die Baum-Wurzel, strikt.
+        # Wurzel ohne workspace_id (Altbestand) oder fremder Workspace
+        # → Objekt bleibt unsichtbar (Isolation geht vor Anzeige).
+        root_id = _wurzel(oid)
+        if eigene_ws.get(root_id) != workspace_id:
+            continue
+        if not _wurzel_sichtbar(root_id):
+            continue
         objekte[oid] = _landscape_knoten(
             oid, str(r["title"] or oid), str(r["type"]), r["status"])
-        parents[oid] = str(r["parent"]) if r["parent"] is not None else None
+
+    def _sichtbarer_vorfahre(oid: str) -> str | None:
+        """Nächster sichtbarer Vorfahre: Parent-Kette hochlaufen (Zyklus-
+        sicher via Tiefenlimit)."""
+        gesehen = {oid}
+        parent = alle_parents.get(oid)
+        while parent and parent not in gesehen:
+            if parent in objekte:
+                return parent
+            gesehen.add(parent)
+            parent = alle_parents.get(parent)
+        return None
 
     kinder: dict[str, list[str]] = {}
     wurzeln: list[str] = []
-    for oid, parent in parents.items():
-        if parent and parent in objekte:
-            kinder.setdefault(parent, []).append(oid)
+    for oid in objekte:
+        vorfahre = _sichtbarer_vorfahre(oid)
+        if vorfahre:
+            kinder.setdefault(vorfahre, []).append(oid)
         else:
-            # parent IS NULL ODER verwaist (Ziel-Objekt wurde entfernt)
+            # kein Parent ODER kein sichtbarer Vorfahre (komplett gefilterte
+            # Kette / verwaistes Ziel-Objekt) → Wurzel
             wurzeln.append(oid)
 
     def _baue(oid: str, laufend: set[str]) -> dict:
@@ -4103,7 +4296,11 @@ async def get_landscape(
             workspace_id,
         )
         # ---- idee-Baum (PG-Schema z.B. 'aistudio_test') ----
-        idee_wurzeln, idee_gesamt = await _landscape_idee_baum(conn)
+        # t_262ebf4d: workspace-scoped + §19.3 — fremde Workspace-Objekte
+        # bleiben draußen; ein leerer 💡-Zweig wird ganz weggelassen
+        # (Frontend sucht 'idee-root' per find() und fechtet undefined ab).
+        idee_wurzeln, idee_gesamt = await _landscape_idee_baum(
+            conn, workspace_id, user)
 
     by_id: dict[str, dict] = {
         str(r["id"]): {
@@ -4213,13 +4410,18 @@ async def get_landscape(
             LANDSCAPE_PROZESSE_ROOT_ID, "🔄 Prozesse", "process-root",
             "active", prozess_kinder))
 
-    entwicklung = _landscape_knoten(
-        _LANDSCAPE_IDEEN_ROOT_ID, "💡 Entwicklungsideen", "idee-root",
-        "active", idee_wurzeln)
+    # t_262ebf4d: 💡 Entwicklungsideen nur als Zweig, wenn der Workspace
+    # Ideen hat — leerer Pseudo-Knoten ("💡 Entwicklungsideen" ohne Kinder)
+    # verwirrt im Explorer (Zweig entfällt komplett, keine leere Hülle).
+    ast_zweige: list[dict] = bc_knoten + prozess_branch
+    if idee_wurzeln:
+        ast_zweige.append(_landscape_knoten(
+            _LANDSCAPE_IDEEN_ROOT_ID, "💡 Entwicklungsideen", "idee-root",
+            "active", idee_wurzeln))
 
     wurzel = _landscape_knoten(
         str(workspace_id), ws_name, "workspace", "active",
-        bc_knoten + prozess_branch + [entwicklung])
+        ast_zweige)
 
     def _typ_zaehler(typ: str) -> int:
         return sum(1 for n in by_id.values() if n["node_type"] == typ)
@@ -4540,6 +4742,7 @@ async def post_process(
     der 0003-Backfill behandelt Top-Level-Knoten.
     """
     await _gate_schreibschutz(body.workspace_id)
+    await _gate_schreibrechte(body.workspace_id, user)
     name = body.name.strip()
     if not name:
         raise HTTPException(400, "Prozess-Name ist leer")
@@ -4619,6 +4822,7 @@ async def patch_process_graph(
     die RFC-6902-Revision in die Historie.
     """
     await _gate_schreibschutz(workspace_id)
+    await _gate_schreibrechte(workspace_id, user)
     if not _ist_uuid(node_id):
         raise HTTPException(400, f"Ungültige node_id: {node_id}")
     graph = _valide_process_graph(body.process_graph)
@@ -4699,6 +4903,7 @@ async def delete_process(
     RBAC-Mirror wie DELETE /nodes/{node_id}.
     """
     await _gate_schreibschutz(workspace_id)
+    await _gate_schreibrechte(workspace_id, user)
     if not _ist_uuid(node_id):
         raise HTTPException(400, f"Ungültige node_id: {node_id}")
     async with _eam_conn(workspace_id, user) as conn:
@@ -4761,8 +4966,15 @@ _PUBLIC_WS_ID = "a1b2c3d4-0000-0000-0000-000000000001"
 
 
 class PublicCloneAnfrage(BaseModel):
-    """Body für POST /api/eam/public-clone (Ziel = eigener Workspace)."""
+    """Body für POST /api/eam/public-clone (Ziel = eigener Workspace).
+
+    t_e6bb502e: `node_id` optional — ist es gesetzt, wird NUR der
+    ltree-Teilbaum dieses Public-Knotens geklont (Per-Knoten-Button,
+    Konzept §4.2 Schritt 1); ohne `node_id` werden alle Vorlagen-Wurzel-
+    bäume kopiert (bisheriges Verhalten, UserMenu-Button).
+    """
     workspace_id: str
+    node_id: str | None = None
 
 
 @router.post("/public-clone")
@@ -4770,14 +4982,20 @@ async def public_vorlagen_kopieren(
     anfrage: PublicCloneAnfrage,
     user: dict = Depends(get_current_user),
 ) -> dict:
-    """Alle Public-Vorlagen-Wurzelbäume atomar in den Ziel-Workspace kopieren.
+    """Public-Vorlagen atomar in den Ziel-Workspace kopieren.
 
     v008 §4.2 „In meinen Workspace kopieren": liest aus dem Public-Schema
-    (a1b2c3d4-...) alle Nicht-gelöschten Knoten samt Kanten, erzeugt einen
+    (a1b2c3d4-...) die Nicht-gelöschten Knoten samt Kanten — bei gegebener
+    `node_id` nur deren ltree-Teilbaum, sonst alle —, erzeugt einen
     deterministischen UUID-Mapping-Table und schreibt die Kopien in das
     Schema des Ziel-Workspaces. Der aufrufende Nutzer wird als Business-/
     IT-Owner gesetzt. RLS-Policies werden auf BEIDEN Seiten sauber bedient:
     Lesen mit GUC 'public', Schreiben mit GUC des Ziel-Workspaces.
+
+    t_e6bb502e (Konzept §4.2 Schritt 3): Erzeugt im Ziel-Workspace einen
+    abgeschlossenen eam_kanban_tasks-Audit-Eintrag
+    (DEV_MUTATION / COMPLETED, Titel „Importiert aus Public Vorlagen: <Name>")
+    für den lückenlosen Audit-Trail.
     """
     ziel_ws = str(anfrage.workspace_id or "").strip()
     try:
@@ -4788,6 +5006,20 @@ async def public_vorlagen_kopieren(
         # Der Public Workspace selbst bleibt read-only für alle.
         raise HTTPException(403,
                             "Der Public Workspace kann nicht in sich selbst kopiert werden")
+    # t_e6bb502e: Der Aufrufer braucht Schreibrechte im ZIEL-Workspace
+    # (Membership admin/owner/member) — sonst könnte jeder in fremde
+    # Workspaces klonen.
+    await _gate_schreibrechte(ziel_ws, user)
+
+    # t_e6bb502e: Optionaler Per-Knoten-Clone — node_id muss im Public-
+    # Workspace existieren (und darf nicht gelöscht sein).
+    knoten_id: str | None = None
+    vorlage_name = "Public Vorlagen"
+    if anfrage.node_id:
+        try:
+            knoten_id = str(uuid_mod.UUID(str(anfrage.node_id).strip()))
+        except ValueError as exc:
+            raise HTTPException(400, f"Ungültige node_id: {anfrage.node_id}") from exc
 
     pub_schema = await database.workspace_schema_name(_PUBLIC_WS_ID)
     if pub_schema == database._SHARED_DATA_SCHEMA or not database.workspace_schema_gueltig(pub_schema):
@@ -4805,10 +5037,25 @@ async def public_vorlagen_kopieren(
     async with pool.acquire() as con:
         async with con.transaction():
             await _set_rls_gucs(con, _PUBLIC_WS_ID, user)
-            quell_nodes = await con.fetch(
-                f"SELECT * FROM \"{pub_schema}\".architecture_nodes "
-                "WHERE workspace_id = $1 AND deleted_at IS NULL",
-                uuid_mod.UUID(_PUBLIC_WS_ID))
+            if knoten_id is not None:
+                wurzel = await con.fetchrow(
+                    f"SELECT id, hierarchy_path, name FROM \"{pub_schema}\".architecture_nodes "
+                    "WHERE workspace_id = $1 AND id = $2 AND deleted_at IS NULL",
+                    uuid_mod.UUID(_PUBLIC_WS_ID), uuid_mod.UUID(knoten_id))
+                if wurzel is None:
+                    raise HTTPException(404, "Vorlagen-Knoten nicht im Public Workspace gefunden")
+                vorlage_name = str(wurzel["name"] or "Vorlage")
+                # ltree-Teilbaum des Wurzelknotens (Konzept §4.2 Schritt 1)
+                quell_nodes = await con.fetch(
+                    f"SELECT * FROM \"{pub_schema}\".architecture_nodes "
+                    "WHERE workspace_id = $1 AND deleted_at IS NULL "
+                    "AND hierarchy_path <@ $2::ltree",
+                    uuid_mod.UUID(_PUBLIC_WS_ID), wurzel["hierarchy_path"])
+            else:
+                quell_nodes = await con.fetch(
+                    f"SELECT * FROM \"{pub_schema}\".architecture_nodes "
+                    "WHERE workspace_id = $1 AND deleted_at IS NULL",
+                    uuid_mod.UUID(_PUBLIC_WS_ID))
             quell_edges = await con.fetch(
                 f"SELECT * FROM \"{pub_schema}\".architecture_edges "
                 "WHERE workspace_id = $1 AND deleted_at IS NULL",
@@ -4816,10 +5063,20 @@ async def public_vorlagen_kopieren(
     if not quell_nodes:
         return {"kopiert": 0, "edges_kopiert": 0,
                 "source_workspace_id": _PUBLIC_WS_ID,
-                "target_workspace_id": ziel_ws}
+                "target_workspace_id": ziel_ws,
+                "vorlage": vorlage_name}
 
     # ---- 2) Ziel-Kurzname für frische hierarchy_path-Erzeugung ----
     ziel_short = ziel_schema.removeprefix("julyve_ws_") or "ziel"
+    # t_e6bb502e: Bei Per-Knoten-Clone bleibt die relative Verschachtelung
+    # des Teilbaums erhalten (Konzept §4.2 Schritt 2: „ltree-Pfade auf das
+    # Ziel-Schema umgeschrieben") — nur der Wurzel-Präfix wird ersetzt.
+    quelle_root_pfad: str | None = None
+    if knoten_id is not None and quell_nodes:
+        for _n in quell_nodes:
+            if str(_n["id"]) == knoten_id:
+                quelle_root_pfad = str(_n["hierarchy_path"])
+                break
 
     def _props_dict(roh) -> dict:
         """asyncpg liefert JSONB als String — tolerant dekodieren."""
@@ -4880,7 +5137,14 @@ async def public_vorlagen_kopieren(
             if neu_id in mapping.values():
                 neu_id = uuid_mod.uuid4()
             mapping[alt_id] = neu_id
+            # Frischer Pfad: Wurzel neu (root.<ws>.<typ>.<hex>) — Nachfahren
+            # behalten ihre relative Verschachtelung unter der neuen Wurzel
+            # (t_e6bb502e, Konzept §4.2 „ltree-Pfade umgeschrieben").
             neuer_pfad = f"root.{ziel_short}.{n['node_type']}.{neu_id.hex}"
+            if quelle_root_pfad:
+                _qp = str(n["hierarchy_path"] or "")
+                if _qp.startswith(quelle_root_pfad) and len(_qp) > len(quelle_root_pfad):
+                    neuer_pfad = neuer_pfad + _qp[len(quelle_root_pfad):]
             props = _props_dict(n["properties"])
             # D3-Fix: Herkunft stempeln, damit künftige Klicks idempotent sind.
             props["clone_source_workspace_id"] = _PUBLIC_WS_ID
@@ -4927,10 +5191,56 @@ async def public_vorlagen_kopieren(
                 edges_kopiert += 1
 
     eam_cache.invalidate_workspace(ziel_ws)
+
+    # ---- 4) Audit-Trail (Konzept §4.2 Schritt 3, t_e6bb502e) ----
+    # Abgeschlossener DEV_MUTATION-Task im Ziel-Workspace:
+    # „Importiert aus Public Vorlagen: <Name>". Nur wenn tatsächlich
+    # neue Knoten kopiert wurden (Idempotenz-Klicks erzeugen keinen
+    # Audit-Spam). Tabelle liegt im App-Schema (PG_SCHEMA), NICHT im
+    # Workspace-Schema — daher schema-qualifiziert.
+    ziel_wurzel_id = None
+    if knoten_id is not None:
+        neu_root = mapping.get(uuid_mod.UUID(knoten_id))
+        ziel_wurzel_id = str(neu_root) if neu_root is not None else None
+
+    if kopiert > 0:
+        app_schema = getattr(database, "PG_SCHEMA", "") or "public"
+        titel = f"Importiert aus Public Vorlagen: {vorlage_name}"
+        try:
+            async with pool.acquire() as acon:
+                await acon.execute(
+                    f"""
+                    INSERT INTO "{app_schema}".eam_kanban_tasks
+                        (workspace_id, task_type, status, title, description,
+                         created_by, assignee_id, task_payload, completed_at)
+                    VALUES ($1::uuid, 'DEV_MUTATION', 'COMPLETED', $2, $3,
+                            $4, $4, $5::jsonb, NOW())
+                    """,
+                    uuid_mod.UUID(ziel_ws), titel,
+                    "Automatischer Deep-Clone aus dem Public Vorlagen-Workspace "
+                    "(v009 §4.2): ltree-Teilbaum + Kanten, Aufrufer wurde "
+                    "Business-/IT-Owner.",
+                    str(user.get("id") or "user"),
+                    json.dumps({
+                        "public_clone": True,
+                        "source_workspace_id": _PUBLIC_WS_ID,
+                        "target_workspace_id": ziel_ws,
+                        "vorlage": vorlage_name,
+                        "quelle_knoten_id": knoten_id,
+                        "knoten_kopiert": kopiert,
+                        "kanten_kopiert": edges_kopiert,
+                        "bereits_vorhanden": uebersprungen,
+                    }),
+                )
+        except Exception as exc:  # noqa: BLE001 — Audit darf Clone nicht kippen
+            logger.warning("public-clone Audit-Task fehlgeschlagen: %s", exc)
+
     return {
         "kopiert": kopiert,
         "edges_kopiert": edges_kopiert,
         "bereits_vorhanden": uebersprungen,
         "source_workspace_id": _PUBLIC_WS_ID,
         "target_workspace_id": ziel_ws,
+        "vorlage": vorlage_name,
+        "ziel_wurzel_id": ziel_wurzel_id,
     }

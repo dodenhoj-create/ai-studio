@@ -254,6 +254,11 @@ Weder `DELETE /api/auth/me` noch `DELETE /api/auth/user` existiert (beide 405). 
 
 ### A. Durchgängiger Direkt-Einstieg von `julyve.de` (V005 → AI Studio v010)
 Die Website V005 verzichtet bewusst auf „Demoversion anfordern“ und leitet Besucher direkt auf die Registrierung weiter:
+
+**Design-Entscheidung Julian (21.12.2026): Website-/register als vollwertiger Self-Service-Einstieg.**
+Die Website hat eine eigene `/register`-Seite (`pages/register.tsx`), die den IDM-JML-Join über die Website-API (`POST /api/register`) auslöst — analog der AI-Studio-Register, aber hosted auf `julyve.de`. Dies ersetzt die bisherige Weiterleitung auf `aistudio.julyve.de/register`. Beide Wege (Website-/register und AI-Studio-/register) nutzen denselben IDM-JML-Join; die Website-Variante ist der kanonische Einstieg für Marketing-CTAs.
+
+- `https://julyve.de/register?plan=free` → legt Nutzer + Workspace mit `tier = 'free'` (20 € Monats-Freikontingent) an, leitet nach Erfolg auf OIDC-Login (`/api/auth/login`) weiter.
 - `https://aistudio.julyve.de/register?plan=free` → legt Nutzer + Workspace mit `tier = 'free'` (20 € Monats-Freikontingent) an und öffnet nach Verifizierung direkt `/w/{slug}/chat` inkl. Onboarding-Banner auf die `Public Vorlagen`.
 - `https://aistudio.julyve.de/register?plan=starter` → legt Nutzer + Workspace initial als `free` an, speichert `intended_plan = 'starter'` in der Session und leitet nach Verifizierung/Login automatisch zur Stripe Checkout Session (49 €/Monat bzw. 490 €/Jahr) weiter; bei Webhook `checkout.session.completed` wird der Workspace atomar auf `starter` hochgestuft.
 - `https://aistudio.julyve.de/register?plan=team` → analoger Flow (490 €/Monat bzw. 4.900 €/Jahr, Karte/SEPA/Rechnung); nach Aktivierung stehen 5 Editors, 25 Viewer, 1.000 EAM-Knoten und 2 Managed Run Apps bereit.

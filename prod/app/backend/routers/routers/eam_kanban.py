@@ -34,6 +34,7 @@ from pydantic import BaseModel, Field
 
 from .. import database
 from ..auth_middleware import get_current_user
+from .eam import _gate_schreibrechte  # t_e6bb502e: Workspace-Schreibgate
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/eam/kanban", tags=["eam-kanban"])
@@ -192,6 +193,8 @@ async def create_task(
         raise HTTPException(400, "Titel darf nicht leer sein")
     if not _ist_uuid(anfrage.workspace_id):
         raise HTTPException(400, "Ungültige workspace_id")
+    # t_e6bb502e: Schreibrechte im Ziel-Workspace prüfen (Public = read-only)
+    await _gate_schreibrechte(anfrage.workspace_id, user)
 
     # Pre-Flight Conflict Check
     conflicts = []
@@ -368,6 +371,8 @@ async def update_task(
         )
         if row is None:
             raise HTTPException(404, f"Task nicht gefunden: {task_id}")
+        # t_e6bb502e: Schreibrechte im Task-Workspace prüfen (Public = read-only)
+        await _gate_schreibrechte(str(row["workspace_id"]), user)
 
         updates = {}
         if anfrage.status is not None:
@@ -455,11 +460,13 @@ async def delete_task(
     pool = await _kanban_conn()
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
-            "SELECT id FROM eam_kanban_tasks WHERE id = $1::uuid",
+            "SELECT id, workspace_id FROM eam_kanban_tasks WHERE id = $1::uuid",
             task_id
         )
         if row is None:
             raise HTTPException(404, f"Task nicht gefunden: {task_id}")
+        # t_e6bb502e: Schreibrechte im Task-Workspace prüfen (Public = read-only)
+        await _gate_schreibrechte(str(row["workspace_id"]), user)
 
         async with conn.transaction():
             await conn.execute(
@@ -493,12 +500,14 @@ async def add_dependency(
     pool = await _kanban_conn()
     async with pool.acquire() as conn:
         # Existenzprüfung
-        exists = await conn.fetchval(
-            "SELECT 1 FROM eam_kanban_tasks WHERE id = $1::uuid",
+        task_row = await conn.fetchrow(
+            "SELECT id, workspace_id FROM eam_kanban_tasks WHERE id = $1::uuid",
             task_id
         )
-        if not exists:
+        if task_row is None:
             raise HTTPException(404, f"Task nicht gefunden: {task_id}")
+        # t_e6bb502e: Schreibrechte im Task-Workspace prüfen (Public = read-only)
+        await _gate_schreibrechte(str(task_row["workspace_id"]), user)
 
         prereq_exists = await conn.fetchval(
             "SELECT 1 FROM eam_kanban_tasks WHERE id = $1::uuid",
@@ -534,6 +543,14 @@ async def remove_dependency(
 
     pool = await _kanban_conn()
     async with pool.acquire() as conn:
+        # t_e6bb502e: Task-Workspace laden, Schreibrechte prüfen
+        task_row = await conn.fetchrow(
+            "SELECT workspace_id FROM eam_kanban_tasks WHERE id = $1::uuid",
+            task_id
+        )
+        if task_row is None:
+            raise HTTPException(404, f"Task nicht gefunden: {task_id}")
+        await _gate_schreibrechte(str(task_row["workspace_id"]), user)
         result = await conn.execute(
             """DELETE FROM eam_task_dependencies
                WHERE dependent_task_id = $1::uuid AND prerequisite_task_id = $2::uuid""",
@@ -675,6 +692,8 @@ async def approve_pipeline(
         )
         if gate_task is None:
             raise HTTPException(404, f"Kein offenes Approval Gate für Pipeline {trace_id}")
+        # t_e6bb502e: Schreibrechte im Pipeline-Workspace prüfen
+        await _gate_schreibrechte(str(gate_task["workspace_id"]), user)
 
         # Approval-Eintrag erstellen
         await conn.execute(

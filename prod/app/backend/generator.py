@@ -924,6 +924,26 @@ def _subtree_code_objekte(oid: str) -> list[dict]:
     return out
 
 
+def _normalisiere_health(roh: str) -> str:
+    """Hermes-Health-Antwort (Freitext) auf das §18.15-ENUM normalisieren:
+    healthy | unhealthy | unknown.
+
+    Bekannte Muster (t_f793e903):
+    - 'healthy' / 'Up 45 seconds' / 'running (…)' / 'compose --wait bestanden'
+      → healthy — auch ohne definierten Docker-Healthcheck ist der Container
+      hoch (degraded-OK), nicht 'unknown'.
+    - 'unhealthy' / 'dead' / 'exited' / 'restarting' → unhealthy.
+    - alles andere → unknown.
+    """
+    r = str(roh or "").strip().lower()
+    if any(w in r for w in ("unhealthy", "dead", "exited", "restarting")):
+        return "unhealthy"
+    if ("healthy" in r or r.startswith("up") or r.startswith("running")
+            or "compose --wait" in r):
+        return "healthy"
+    return "unknown"
+
+
 def _deploy_status_setzen(oid: str, status: str, **felder) -> None:
     """`data.status` = entwurf|generated|validated|deployed|failed (§18.15)."""
     data = dict(storage.lade_objekt(oid).get("data") or {})
@@ -1002,13 +1022,9 @@ def deploye_code_objekt(oid: str) -> dict:
     if antwort.get("deployed") is True:
         port = antwort.get("port")
         # §18.15: data.health ist ein ENUM (healthy | unhealthy | unknown) —
-        # die freie Hermes-Antwort ("Up 45 seconds") normalisieren:
-        _roh_health = str(antwort.get("health") or "").lower()
-        health = ("healthy" if ("healthy" in _roh_health and "unhealthy" not in _roh_health)
-                  or _roh_health.startswith("up") else
-                  "unhealthy" if any(w in _roh_health for w in
-                                     ("unhealthy", "dead", "exited", "restarting"))
-                  else "unknown")
+        # die freie Hermes-Antwort ("Up 45 seconds", "running (compose --wait
+        # bestanden, kein Healthcheck definiert)") normalisieren:
+        health = _normalisiere_health(str(antwort.get("health") or ""))
         _deploy_status_setzen(
             oid, "deployed", validated=True,
             container_id=str(antwort.get("container_id") or ""),
@@ -2537,6 +2553,21 @@ def verfeinern_vollstaendig(oid: str) -> dict:
         logger.warning("validiere_objekt_baum fehlgeschlagen: %s", _e)
         validierungs_verletzungen = [f"Validierungs-Lauf fehlgeschlagen: {_e}"]
 
+    # ------------------------------------------------ Konsolidierung: 
+    # Deployment-Stack als Standard-Artefakt (Konzept v010 §7.5).
+    # Nach dem organischen Aufbau des Baumes wird ein deploybarer 
+    # Compose-Stack aus den generierten Fragmenten konsolidiert — 
+    # NICHT bei Blueprint-Volltreffer (der bereits eine compose hat).
+    deployment_ergebnis = None
+    if wurzel_data.get("blueprint_match") != "volltreffer":
+        try:
+            deployment_ergebnis = generiere_deployment_stack(oid)
+        except Exception as _e:
+            logger.warning("Deployment-Stack-Konsolidierung fehlgeschlagen "
+                           "für %s: %s", oid, _e)
+            warnungen.append(
+                f"Deployment-Stack konnte nicht erzeugt werden: {_e}")
+
     return {
         "objekt": oid,
         "wurzel_id": oid,
@@ -2561,6 +2592,431 @@ def verfeinern_vollstaendig(oid: str) -> dict:
         "uebersprungen": uebersprungen,
         "warnungen": warnungen,
         "validierungs_verletzungen": validierungs_verletzungen,
+        "deployment_stack": deployment_ergebnis,
+    }
+
+
+# ----------------------------------------------- Deployment-Stack (§7.5)
+# Konsolidierung aller generierten Code-Fragmente in EINEN deploybaren 
+# Compose-Stack. Wird am Ende von verfeinern_vollstaendig aufgerufen.
+# 
+# Der Stack besteht aus:
+# - docker-compose.yaml (code-Objekt, sprache=yaml, validated=true)
+# - app.py (code-Objekt, sprache=python — FastAPI-App, konsolidiert die 
+#   generierten Endpunkte)
+# - index.html (code-Objekt, sprache=html — Frontend)
+# - Dockerfile (code-Objekt, sprache=dockerfile)
+# - .env.example (code-Objekt, sprache=text)
+#
+# Template-Orientierung an der Public-Vorlage tpl_compose_stack 
+# (FastAPI + PostgreSQL + Redis, 3-Service-Stack).
+
+_DEPLOYMENT_COMPOSE_TEMPLATE = """\
+services:
+  app:
+    build: .
+    environment:
+      DATABASE_URL: postgresql://app:${DB_PASSWORD:-app}@db:5432/app
+      REDIS_URL: redis://cache:6379/0
+    depends_on:
+      db:
+        condition: service_healthy
+      cache:
+        condition: service_started
+    ports:
+      - "${APP_PORT:-8080}:8080"
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - python -c "import urllib.request; urllib.request.urlopen('http://localhost:8080/api/health')"
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-app}
+      POSTGRES_DB: app
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+  cache:
+    image: redis:7-alpine
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+volumes:
+  pgdata:
+"""
+
+
+def _sammle_code_fragmente(wurzel_id: str) -> list[dict]:
+    """Alle code-Objekte im Teilbaum sammeln (mit Inhalt, gekürzt)."""
+    fragmente: list[dict] = []
+    for obj in storage.projekt_teilbaum(wurzel_id):
+        if obj.get("type") != "code":
+            continue
+        # Überspringe bestehende Compose-Artefakte — die werden neu 
+        # generiert, nicht recycelt.
+        if _ist_compose_objekt(obj):
+            continue
+        inhalt = _objekt_inhalt(obj)
+        if not inhalt.strip():
+            continue
+        if len(inhalt) > 8000:
+            inhalt = inhalt[:8000] + "\n# ... (gekürzt)"
+        fragmente.append({
+            "id": obj["id"],
+            "titel": obj.get("title") or "",
+            "sprache": (obj.get("data") or {}).get("sprache") or "",
+            "code": inhalt,
+        })
+    return fragmente
+
+
+def _sammle_input_dateien(wurzel_id: str) -> list[dict]:
+    """Hochgeladene Bestandsdaten (data.source_files der Wurzel) sammeln."""
+    try:
+        wurzel = storage.lade_objekt(wurzel_id)
+    except storage.ObjektNichtGefunden:
+        return []
+    source_files = (wurzel.get("data") or {}).get("source_files") or []
+    dateien: list[dict] = []
+    for pfad in source_files[:10]:
+        if isinstance(pfad, str) and pfad.strip():
+            dateien.append({"pfad": pfad.strip()})
+    return dateien
+
+
+def _finde_oder_erstelle_design_modul(wurzel_id: str) -> tuple[str, str]:
+    """Design- und Modul-Knoten finden oder erstellen.
+    
+    Rückgabe: (design_id, modul_id). Der Deployment-Stack wird 
+    unter dem design-Knoten als modul-Kind angelegt.
+    """
+    teilbaum = storage.projekt_teilbaum(wurzel_id)
+    
+    # Bestehendes design finden
+    design_id = None
+    for obj in teilbaum:
+        if obj.get("type") == "design" and obj.get("parent") == wurzel_id:
+            design_id = obj["id"]
+            break
+    
+    if not design_id:
+        design = storage.neues_objekt(
+            type_="design",
+            title="Deployment-Architektur",
+            parent=wurzel_id,
+            beschreibung=(
+                "Automatisch erstellte Architektur für den deploybaren "
+                "Compose-Stack (FastAPI + PostgreSQL + Redis). Konsolidiert "
+                "alle generierten Code-Fragmente zu einem lauffähigen Stack."),
+            data={"herkunft": "deployment-konsolidierung"})
+        design_id = design["id"]
+    
+    # Bestehendes modul unter dem design finden
+    modul_id = None
+    for obj in storage.projekt_teilbaum(wurzel_id):
+        if obj.get("type") == "modul" and obj.get("parent") == design_id:
+            modul_id = obj["id"]
+            break
+    
+    if not modul_id:
+        modul = storage.neues_objekt(
+            type_="modul",
+            title="Docker-Compose-Stack",
+            parent=design_id,
+            beschreibung=(
+                "Deployment-Modul: docker-compose.yaml + app.py + "
+                "Dockerfile + index.html — konsolidiert nach Docker Build "
+                "Standard (§18.12.2)."),
+            data={"herkunft": "deployment-konsolidierung"})
+        modul_id = modul["id"]
+    
+    return design_id, modul_id
+
+
+def generiere_deployment_stack(wurzel_id: str) -> dict:
+    """Konsolidiere alle Code-Fragmente zu einem deploybaren Compose-Stack.
+    
+    Konzept v010 §7.5: Jede vollständige Generierung erzeugt als Abschluss 
+    ein deploybares Compose-Stack-Artefakt. Diese Funktion:
+    
+    1. Sammelt alle code-Objekte im Projekt-Teilbaum
+    2. Liest hochgeladene Bestandsdaten (source_files)
+    3. Findet oder erstellt design + modul Knoten
+    4. Ruft die KI auf, um die Fragmente in einen lauffähigen Stack 
+       zu konsolidieren (docker-compose.yaml + app.py + index.html + 
+       Dockerfile + .env.example)
+    5. Legt die code-Objekte an und validiert die Compose-Datei
+    
+    Rückgabe: {wurzel, design, modul, objekte, validierung, modus}
+    """
+    obj = storage.lade_objekt(wurzel_id)
+    
+    # 1. Code-Fragmente sammeln
+    fragmente = _sammle_code_fragmente(wurzel_id)
+    
+    # 2. Input-Dateien sammeln
+    input_dateien = _sammle_input_dateien(wurzel_id)
+    
+    # 3. Design + Modul finden/erstellen
+    design_id, modul_id = _finde_oder_erstelle_design_modul(wurzel_id)
+    
+    # 4. Check: gibt es schon ein Compose-Objekt unter dem modul?
+    existing_compose = None
+    for kind in storage.projekt_teilbaum(wurzel_id):
+        if (kind.get("type") == "code" 
+                and kind.get("parent") == modul_id
+                and _ist_compose_objekt(kind)):
+            existing_compose = kind
+            break
+    
+    # Wenn schon ein validiertes Compose existiert, nicht überschreiben
+    if existing_compose and (existing_compose.get("data") or {}).get("validated"):
+        return {
+            "wurzel": wurzel_id,
+            "design": design_id,
+            "modul": modul_id,
+            "objekte": {"docker-compose.yml": existing_compose["id"]},
+            "modus": "bestehend",
+            "validierung": None,
+            "hinweis": "Bestehendes Compose-Artefakt bereits validiert",
+        }
+    
+    # 5. Build Standard lesen
+    standard = build_standard_fuer(wurzel_id)
+    
+    # 6. Kontext für den Prompt aufbauen
+    fragmente_text = ""
+    if fragmente:
+        frag_lines = []
+        for f in fragmente[:20]:
+            frag_lines.append(
+                f"### {f['titel']} ({f['sprache'] or 'text'})\n"
+                f"```\n{f['code']}\n```")
+        fragmente_text = "\n\n".join(frag_lines)
+    else:
+        fragmente_text = "(keine Code-Fragmente generiert — App aus der Idee ableiten)"
+    
+    input_text = ""
+    if input_dateien:
+        input_lines = [f"- `{d['pfad']}`" for d in input_dateien]
+        input_text = (
+            "\n\n**Hochgeladene Bestandsdaten (als Volume-Mount oder COPY "
+            "in der App berücksichtigen):**\n" + "\n".join(input_lines))
+    
+    idee_titel = obj.get("title") or ""
+    idee_beschreibung = obj.get("beschreibung") or ""
+    
+    # 7. LLM-Prompt für Konsolidierung
+    prompt = f"""Du bist ein DevOps-Engineer und Fullstack-Entwickler. 
+Konsolidiere die generierten Code-Fragmente zu EINEM lauffähigen Docker-Compose-Stack.
+
+**Anwendung:** {idee_titel}
+**Beschreibung:** {idee_beschreibung}
+
+**Generierte Code-Fragmente:**
+{fragmente_text}
+{input_text}
+
+**Docker Build Standard (PFLICHT, Konzept §18.12.2):**
+1. Service-Namen nach <app>-<rolle> (app, db, cache), eigenes Netzwerk.
+2. Feste Image-Tags (KEIN 'latest'). restart: unless-stopped.
+3. Healthcheck-Block je Service (App: HTTP-Check, DB: pg_isready).
+4. .env.example: Variablen-Naming <SERVICE>_<PARAM>; @secret markieren.
+5. Backup: benannte Volumes für zustandsbehaftete Daten.
+6. Logging: json-file mit Rotation max-size 10m, max-file 3.
+
+**Template (Public-Vorlage tpl_compose_stack — FastAPI + PostgreSQL + Redis):**
+```
+{_DEPLOYMENT_COMPOSE_TEMPLATE}
+```
+
+**Aufgabe:** Erzeuge EINEN lauffähigen Stack mit:
+- `docker_compose`: Vollständige docker-compose.yaml (3 Services: app, db, cache)
+- `app_py`: FastAPI-App, die die Endpunkte aus den Fragmenten konsolidiert. 
+  Minimum: GET /api/health (returns {{"status":"ok"}}) + die fachlichen Endpunkte.
+  Bei Input-Dateien: Endpunkt der die Daten lädt/bereitstellt.
+- `index_html`: Einfaches Frontend (HTML+JS, fetcht die API, zeigt die 
+  Funktionalität der App). Kein Build-Step, reine HTML-Datei.
+- `dockerfile`: Multi-Stage oder einfaches Dockerfile (python:3.12-slim, 
+  pip install fastapi uvicorn, COPY app.py, CMD uvicorn app:app).
+- `env_example`: .env.example mit allen Variablen.
+
+Antworte NUR mit JSON:
+{{"docker_compose": "<vollständige docker-compose.yml>",
+  "app_py": "<vollständige app.py>",
+  "index_html": "<vollständige index.html>",
+  "dockerfile": "<vollständiges Dockerfile>",
+  "env_example": "<vollständige .env.example>"}}"""
+
+    modus = "llm"
+    try:
+        antwort = chat_json(
+            [{"role": "system",
+              "content": "Du antwortest ausschließlich mit validem JSON."},
+             {"role": "user", "content": prompt}],
+            max_tokens=LLM_MAX_TOKENS_GEN, model=modell_fuer_codegen())
+    except LLMFehler:
+        antwort = {}
+        modus = "fallback"
+    
+    compose_inhalt = str(antwort.get("docker_compose") or "").strip()
+    app_py = str(antwort.get("app_py") or "").strip()
+    index_html = str(antwort.get("index_html") or "").strip()
+    dockerfile = str(antwort.get("dockerfile") or "").strip()
+    env_example = str(antwort.get("env_example") or "").strip()
+    
+    # Fallback: Template-Compose + minimale App
+    if not compose_inhalt:
+        compose_inhalt = _DEPLOYMENT_COMPOSE_TEMPLATE
+        modus = "fallback"
+    if not app_py:
+        app_py = (
+            '"""Auto-generierte FastAPI-App (Fallback)."""\n'
+            'from fastapi import FastAPI\n'
+            'from fastapi.responses import HTMLResponse\n'
+            'from pathlib import Path\n'
+            '\n'
+            'app = FastAPI(title="{}")\n'
+            '\n'
+            '@app.get("/api/health")\n'
+            'async def health():\n'
+            '    return {{"status": "ok"}}\n'
+            '\n'
+            '@app.get("/", response_class=HTMLResponse)\n'
+            'async def root():\n'
+            '    html = Path("index.html")\n'
+            '    return html.read_text() if html.exists() else "<h1>{}</h1>"\n'
+        ).format(idee_titel[:60], idee_titel[:60])
+        modus = "fallback"
+    if not index_html:
+        index_html = (
+            '<!DOCTYPE html>\n<html lang="de">\n<head>\n'
+            '  <meta charset="UTF-8">\n'
+            '  <meta name="viewport" content="width=device-width, initial-scale=1.0">\n'
+            '  <title>{}</title>\n</head>\n<body>\n'
+            '  <h1>{}</h1>\n'
+            '  <p>App läuft. <a href="/api/health">Health-Check</a></p>\n'
+            '</body>\n</html>\n'
+        ).format(idee_titel[:60], idee_titel[:60])
+        modus = "fallback"
+    if not dockerfile:
+        dockerfile = (
+            "FROM python:3.12-slim\n"
+            "WORKDIR /app\n"
+            "RUN pip install --no-cache-dir fastapi uvicorn[standard]\n"
+            "COPY app.py index.html .\n"
+            'CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8080"]\n'
+        )
+        modus = "fallback"
+    if not env_example:
+        env_example = (
+            "# .env.example\n"
+            "APP_PORT=8080\n"
+            "# @secret\n"
+            "DB_PASSWORD=change-me\n"
+        )
+        modus = "fallback"
+    
+    # 8. Code-Objekte anlegen (unter dem modul)
+    def _code_kind(titel: str, inhalt: str, sprache: str, datei: str) -> dict:
+        """code-Objekt unter dem modul anlegen, Datei schreiben."""
+        kind = storage.neues_objekt(
+            type_="code", title=titel, parent=modul_id,
+            beschreibung=(f"Deployment-Stack-Komponente, konsolidiert aus "
+                          f"{len(fragmente)} Code-Fragment(en)."),
+            data={"code": inhalt, "sprache": sprache,
+                  "herkunft": "deployment-konsolidierung"})
+        pfad = storage.generierte_datei_schreiben(kind["id"], datei, inhalt)
+        _setze_code_pfad(kind["id"], pfad, sprache,
+                         snapshot_action=snapshot_mod.AKTION_CODEGEN)
+        storage.update_objekt(kind["id"], {"status": "generiert"},
+                              user="ki", propagieren=False)
+        return storage.lade_objekt(kind["id"])
+    
+    # Bestehendes Compose überschreiben oder neues anlegen
+    if existing_compose:
+        compose_obj_id = existing_compose["id"]
+        data = dict(existing_compose.get("data") or {})
+        data["code"] = compose_inhalt
+        data["sprache"] = "yaml"
+        data["herkunft"] = "deployment-konsolidierung"
+        storage.update_objekt(compose_obj_id, {"data": data, "status": "generiert"},
+                              user="ki", propagieren=False)
+        # Datei überschreiben
+        storage.generierte_datei_schreiben(compose_obj_id, "docker-compose.yml",
+                                            compose_inhalt)
+        _setze_code_pfad(compose_obj_id, 
+                         str(storage.DATA_DIR / "generiert" / compose_obj_id / 
+                            "docker-compose.yml"),
+                         "yaml", snapshot_action=snapshot_mod.AKTION_CODEGEN)
+        compose_obj = storage.lade_objekt(compose_obj_id)
+    else:
+        compose_obj = _code_kind("docker-compose.yml", compose_inhalt, "yaml",
+                                 "docker-compose.yml")
+    
+    app_obj = _code_kind("app.py", app_py, "python", "app.py")
+    html_obj = _code_kind("index.html", index_html, "html", "index.html")
+    docker_obj = _code_kind("Dockerfile", dockerfile, "dockerfile", "Dockerfile")
+    env_obj = _code_kind(".env.example", env_example, "text", ".env.example")
+    
+    # 9. Compose-Validierung (§18.14.1)
+    validierung = validiere_code_objekt(compose_obj["id"])
+    
+    # 10. Traceability-Links (Typ "verweis" — einziger erlaubter Querverweis-Typ)
+    for quelle_obj in [app_obj, html_obj, docker_obj, env_obj]:
+        storage.link_hinzufuegen(
+            compose_obj["id"], quelle_obj["id"], "verweis",
+            "Gehört zum Compose-Stack")
+    
+    # 11. Historie
+    storage.mit_historie(wurzel_id, {
+        "ts": int(time.time()), "user": "ki",
+        "action": "deployment_stack", "field": "children",
+        "old": None,
+        "new": [compose_obj["id"], app_obj["id"], html_obj["id"],
+                docker_obj["id"], env_obj["id"]],
+        "reason": (f"Deployment-Stack konsolidiert ({modus}): "
+                   f"{len(fragmente)} Fragmente -> Compose-Stack")})
+    
+    return {
+        "wurzel": wurzel_id,
+        "design": design_id,
+        "modul": modul_id,
+        "objekte": {
+            "docker-compose.yml": compose_obj["id"],
+            "app.py": app_obj["id"],
+            "index.html": html_obj["id"],
+            "Dockerfile": docker_obj["id"],
+            ".env.example": env_obj["id"],
+        },
+        "modus": modus,
+        "validierung": validierung,
+        "anzahl_fragmente": len(fragmente),
     }
 
 

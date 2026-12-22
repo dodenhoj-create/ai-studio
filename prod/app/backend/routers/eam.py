@@ -4182,8 +4182,10 @@ async def _landscape_idee_baum(
     def _wurzel_sichtbar(root_id: str) -> bool:
         sichtbar = _zugriff_cache.get(root_id)
         if sichtbar is None:
-            if not (_storage.DATA_DIR / "projekte" / root_id
-                    / "projekt.json").is_file():
+            # t_f793e903: geschützt? zentral über storage.projekt_geschuetzt
+            # (Datei fehlt ODER Leeres Materialisierungs-Artefakt = offen) —
+            # identisch zu _pruefe_zugriff im API-Layer.
+            if not _storage.projekt_geschuetzt(root_id):
                 sichtbar = True  # Altbestand/Dev-Modus: kein Zugriffsschutz
             else:
                 sichtbar = _storage.hat_zugriff(
